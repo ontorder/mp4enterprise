@@ -88,7 +88,9 @@ internal interface ITrackAnalysis
 {
     /// <summary>Short codec name: "avc", "aac".</summary>
     string Codec { get; }
+    /// <summary>How many samples the analyzer actually examined; the rest of the track was not looked at (budget, light mode) and stays unknown.</summary>
     int SamplesAnalyzed { get; }
+    /// <summary>Safe for any sample index of the track, examined or not: a sample nobody looked at reports <c>Examined == false</c>.</summary>
     ObservationHead HeadAt(int sample);
     /// <summary>Short type label for list rows ("IDR", "I", "P", "B", "AAC"); "?" when the sample was not examined.</summary>
     string KindLabel(int sample);
