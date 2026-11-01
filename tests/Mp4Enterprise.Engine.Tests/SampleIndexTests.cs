@@ -8,6 +8,7 @@ using Mp4Enterprise.Engine.Formats.IsoBmff;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
 using Mp4Enterprise.Engine.IO;
 using Mp4Enterprise.TestSupport;
+using static Mp4Enterprise.Engine.Tests.Mp4Bytes;
 
 namespace Mp4Enterprise.Engine.Tests;
 
@@ -37,56 +38,6 @@ public sealed class SampleIndexTests
     private static TrackIndexResult Only(Built built) => Assert.Single(built.Tracks);
 
     // ---- hand-built movies -------------------------------------------------------------------------------------
-
-    private static byte[] U32(params uint[] values)
-    {
-        var bytes = new byte[values.Length * 4];
-        for (var i = 0; i < values.Length; i++) BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(i * 4), values[i]);
-        return bytes;
-    }
-
-    private static byte[] Full(string type, byte version, params byte[][] body) =>
-        TestFiles.Box(type, [new byte[] { version, 0, 0, 0 }, .. body]);
-
-    private static byte[] Pairs(string type, byte version, params (uint A, uint B)[] runs) =>
-        Full(type, version, U32((uint)runs.Length), U32(runs.SelectMany(r => new[] { r.A, r.B }).ToArray()));
-
-    private static byte[] Stts(params (uint Count, uint Delta)[] runs) => Pairs("stts", 0, runs);
-    private static byte[] Ctts(byte version, params (uint Count, uint Offset)[] runs) => Pairs("ctts", version, runs);
-
-    private static byte[] Stsc(params (uint First, uint PerChunk, uint Description)[] runs) =>
-        Full("stsc", 0, U32((uint)runs.Length), U32(runs.SelectMany(r => new[] { r.First, r.PerChunk, r.Description }).ToArray()));
-
-    private static byte[] Stsz(params uint[] sizes) => Full("stsz", 0, U32(0, (uint)sizes.Length), U32(sizes));
-    private static byte[] StszConstant(uint size, uint count) => Full("stsz", 0, U32(size, count));
-    private static byte[] Stco(params uint[] offsets) => Full("stco", 0, U32((uint)offsets.Length), U32(offsets));
-    private static byte[] Stss(params uint[] samples) => Full("stss", 0, U32((uint)samples.Length), U32(samples));
-
-    private static byte[] Co64(params ulong[] offsets)
-    {
-        var bytes = new byte[offsets.Length * 8];
-        for (var i = 0; i < offsets.Length; i++) BinaryPrimitives.WriteUInt64BigEndian(bytes.AsSpan(i * 8), offsets[i]);
-        return Full("co64", 0, U32((uint)offsets.Length), bytes);
-    }
-
-    private static byte[] Stz2(int bits, params uint[] sizes)
-    {
-        var data = new List<byte>();
-        if (bits == 4)
-        {
-            for (var i = 0; i < sizes.Length; i += 2)
-                data.Add((byte)((sizes[i] << 4) | (i + 1 < sizes.Length ? sizes[i + 1] : 0)));
-        }
-        else
-        {
-            foreach (var size in sizes)
-            {
-                if (bits == 16) data.Add((byte)(size >> 8));
-                data.Add((byte)size);
-            }
-        }
-        return Full("stz2", 0, new byte[] { 0, 0, 0, (byte)bits }, U32((uint)sizes.Length), data.ToArray());
-    }
 
     /// <summary>A minimal movie with one video track whose sample table holds the given boxes (stsd is added).</summary>
     private static byte[] Movie(params byte[][] tables)

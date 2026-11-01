@@ -106,6 +106,9 @@ internal sealed record TrackModel(int Ordinal, int TrakBoxIndex, TrackHeader? He
         "" => "Track",
         _ => HandlerType
     };
+
+    /// <summary>How messages name the track: "video track 2", or "track 2" when the handler tells nothing better.</summary>
+    public string Name => HandlerType.Length == 0 ? $"track {Fields.Fmt.Dec(Ordinal)}" : $"{Label.ToLowerInvariant()} track {Fields.Fmt.Dec(Ordinal)}";
 }
 
 /// <summary>The movie as the box tree describes it. Everything here was read from headers only; no sample data was touched.</summary>

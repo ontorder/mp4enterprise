@@ -72,6 +72,29 @@ internal static class Fmt
         return (ticks / (double)timeScale).ToString("0.######", CultureInfo.InvariantCulture) + " s";
     }
 
+    /// <summary>A real number in the invariant culture, so a message reads the same on every machine.</summary>
+    public static string Num(double value, string format = "0.###") => value.ToString(format, CultureInfo.InvariantCulture);
+
+    /// <summary>Named apart from <c>Dec</c> so that calls with a <c>uint</c> argument stay unambiguous.</summary>
+    public static string Dec128(UInt128 value) => value.ToString(CultureInfo.InvariantCulture);
+
+    public static string Seconds128(UInt128 ticks, uint timeScale)
+    {
+        if (timeScale == 0) return Dec128(ticks) + " ticks (timescale 0)";
+        return ((double)ticks / timeScale).ToString("0.######", CultureInfo.InvariantCulture) + " s";
+    }
+
+    /// <summary>A moment as h:mm:ss.mmm, for messages that point at a place in the timeline.</summary>
+    public static string Clock(long ticks, uint timeScale)
+    {
+        if (timeScale == 0) return "unknown time";
+        var milliseconds = Math.Round(Math.Abs((double)ticks) * 1000.0 / timeScale);
+        if (milliseconds > 9e15) return "out of range";
+        var total = (long)milliseconds;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{(ticks < 0 ? "-" : "")}{total / 3_600_000}:{total / 60_000 % 60:00}:{total / 1000 % 60:00}.{total % 1000:000}");
+    }
+
     public static string Duration(ulong ticks, uint timeScale)
     {
         if (timeScale == 0) return Dec(ticks) + " ticks (timescale 0)";

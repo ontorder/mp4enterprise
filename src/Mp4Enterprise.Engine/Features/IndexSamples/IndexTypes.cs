@@ -82,4 +82,11 @@ internal sealed record TableStats
 }
 
 /// <summary>What the index stage produced for one track. <see cref="Index"/> is always usable (possibly empty); <see cref="Coverage"/> says how complete it is.</summary>
-internal sealed record TrackIndexResult(TrackModel Track, TrackIndex Index, TableStats Stats, CoverageEntry Coverage);
+internal sealed record TrackIndexResult(TrackModel Track, TrackIndex Index, TableStats Stats, CoverageEntry Coverage)
+{
+    /// <summary>
+    /// False when a budget cut the stage short while the tables were still being read, so the sums in <see cref="Stats"/> are
+    /// lower bounds. Caps and unplaceable samples leave the sums intact.
+    /// </summary>
+    public bool TotalsComplete => Coverage.State != CoverageState.Partial || Coverage.Reason is not ("state-budget" or "time-budget" or "read-budget");
+}

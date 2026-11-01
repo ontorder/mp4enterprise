@@ -122,7 +122,7 @@ internal static class TableRules
         "Samples are placed at positions that are inside the file but not inside any mdat box (nor an external or item data area). The bytes there are other boxes, so a decoder would be fed garbage.",
         "Offsets that are consistently shifted by the same amount point to a writer or editor that moved mdat without updating stco/co64.");
 
-    public static readonly RuleInfo ChunkOverlap = new("table.chunk-overlap", Severity.Warning, FindingBasis.Spec,
+    public static readonly RuleInfo ChunkOverlap = new("table.chunk-overlap", Severity.Warning, FindingBasis.Interop,
         "Two chunks overlap in the file",
         "Following the tables, two runs of samples occupy the same bytes. Sample data of different samples cannot be the same bytes (apart from deliberate sharing), so at least one table is wrong.",
         "Check stsz and stsc first; a wrong samples_per_chunk shifts every following sample.");
