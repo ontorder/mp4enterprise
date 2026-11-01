@@ -2,6 +2,8 @@
 
 Status: proposed modular monolith, not implemented. The names below describe
 responsibilities and candidate contracts, not a frozen public API.
+Revised 2026-11-01: integration is process-based, not an embedded library API.
+The engine remains modular internally; GUI and callers do not host media tools.
 
 ## 1. Principles and boundaries
 
@@ -47,18 +49,28 @@ Mp4Enterprise.Engine -> Core
 Mp4Enterprise.Adapters.FFmpeg -> Engine, Core
   Implement inward-facing probe/decode/remux ports; normalize vendor output here
 
-Mp4Enterprise.WinForms -> Engine, Core, Adapters.FFmpeg
-  Feature views/presenters; adapter references only at composition root
+Mp4Enterprise.Contracts -> Core
+  Versioned process requests/results/events and paged query messages
+
+Mp4Enterprise.Worker -> Engine, Contracts, Adapters.FFmpeg
+  Windowless executable; processing composition root; job and IPC host
+
+Mp4Enterprise.WinForms -> Contracts
+  Feature views/presenters and process client; never loads media libraries
 ```
 
-Add an Untrunc adapter when its slice exists. Add an isolated decoder worker
-only when frame-side-data requirements justify it. Do not create empty projects
-for speculative future functionality.
+Add an Untrunc adapter when its slice exists. The processing boundary is a
+process from the first slice, not an assembly loaded by a consumer or the GUI.
+Further isolate native library access in owned helper processes where necessary;
+external executables already provide that boundary. DLL separation by itself
+does not contain native crashes or modal dialogs. Do not add a service/network
+host or general plugin framework.
 
 The **consuming engine slice owns its port**. For example, frame inspection owns
 the decoded-frame provider contract; recovery owns candidate-production and
-comparison contracts. Public use-case/query DTOs also live with their owning
-Engine features. Core is not a dumping ground for every interface or result.
+comparison contracts. Internal use-case/query DTOs live with their owning
+Engine features; the worker translates them into versioned process contracts.
+Core is not a dumping ground for every interface or result.
 Shared format syntax is a justified technical module; feature-specific policy
 and orchestration remain in the feature.
 
@@ -210,7 +222,7 @@ stable source lease
   -> published evidence revision + coverage
   -> checks / backend observations / derived views
   -> immutable proposed recovery plan
-  -> explicit approval bound to that revision
+  -> explicit approval or constrained automation authorization bound to that revision
   -> unique scratch candidate
   -> candidate parse + decode as required + source comparison
   -> non-overwriting publication with report, or rejected/partial artifact
@@ -254,11 +266,13 @@ Recovery state transitions enforce approval/preconditions, input stability,
 artifact ownership, evaluation, and publication rules. Execution status,
 validation coverage, and artifact disposition are separate state dimensions.
 
-For GUI and API alike, expose typed requests/results, cancellation, progress,
-page queries and explicitly disposable sessions/frame leases. Do not expose
-WinForms controls, native pointers, backend JSON, the index file format, or mutable
-parser objects as the public API. An API consumer must pass the same approval
-and output policies as a GUI user; "headless" does not bypass invariants.
+For GUI and external callers alike, expose versioned requests/results,
+cancellation, progress and bounded page queries across the process boundary.
+Sessions and frame leases are internal worker resources; remote handles are
+opaque IDs with explicit release/disconnect behavior, not native pointers.
+Do not expose WinForms controls, backend JSON, index formats or mutable parser
+objects. A caller must meet the same evidence, authorization and output
+policies as a GUI user; "headless" does not bypass invariants. See section 9.
 
 The WinForms presenter never performs disk/decode work in paint or virtual-cell
 callbacks. It displays cached rows/placeholders and requests pages asynchronously.
@@ -280,8 +294,18 @@ data references, media URLs, or attachments automatically.
 
 Capability mismatches disable the affected action with an explanation. Process
 exit zero is one observation, not validation. Native decoder hangs/crashes must
-not take down the GUI; use an isolated worker where in-process APIs would
-otherwise be necessary, particularly for exact frame/side-data access.
+not take down the GUI or calling application. All media processing runs outside
+them, including libraries later used for exact frame/side-data access.
+
+Headless code never opens a form, prompt, file dialog or message box, including
+on initialization and argument errors. Configure noninteractive backend options
+and applicable Windows error-reporting modes before loading native code.
+Those settings cannot prevent an arbitrary library from showing its own modal:
+use capability allowlists, owned-process deadlines and forced termination as
+the final containment mechanism. A responsive heartbeat is not proof of useful
+progress. Distinguish timeout, crash and operator cancellation; no auto-retry
+of a possibly completed publication. Test hung/modal fake backends without
+requiring anyone to dismiss a dialog. Containment is not a security sandbox.
 
 A frame worker protocol needs version negotiation, request/generation IDs,
 explicit pixel format/stride/color-conversion information, bounded message and
@@ -391,3 +415,174 @@ recovery engine: bounded serialization into an exclusively created partial file,
 source/alias protection, and no-replace publication only after serialization
 completes. A complete report may describe partial analysis; an interrupted report
 write must not masquerade as a complete report.
+
+## 9. External process contract and repeatable recovery
+
+The public integration surface is a windowless process, not a .NET assembly.
+Recommended v1 batch transport: **one UTF-8 JSON request file per invocation**,
+with a separate final result file and selectable logging sink. A small invocation
+such as the following is illustrative, not an implemented command:
+
+```text
+Mp4Enterprise.Worker.exe --request "C:\Jobs\job-0042.json"
+```
+
+Only a path needs command-line quoting. Programmatic launch uses an argument-list
+API and no shell; JSON is serialized normally into a file rather than escaped
+inside a command. Paths inside requests are absolute, avoiding working-directory
+ambiguity. The caller creates a completed request before launch; the worker reads
+it once within size/depth limits and pins its normalized contents. Reject unknown
+versions, duplicate keys, invalid enums and unknown execution-affecting fields
+instead of silently ignoring misspelled repair options.
+
+Base64 JSON is not the default: it increases size by roughly one third, is not
+secret, still hits process/shell argument limits and is harder to inspect/replay.
+Windows has independent standard input/output/error handles and supports multiple
+duplex named pipes; one stdin is not the only IPC option. No stdin contract or
+HTTP service is required for batch v1.
+
+For interactive GUI paging/cancellation use a local duplex named pipe to the
+same worker, with version negotiation, length-bounded messages, request IDs,
+timeouts and explicit session ownership. Restrict access to the intended user
+and local machine; reject remote clients. Endpoint uniqueness is not authorization.
+The job-file and pipe hosts translate to the same use cases; batch callers need
+not implement a pipe just to submit one job. Do not send media payloads in JSON.
+
+The windowless executable uses valid inherited stdout/stderr handles when supplied
+without allocating or attaching a console. If stdout logging is requested but
+unavailable, fail explicitly rather than quietly discard logs or open a window.
+Shells differ in waiting for GUI-subsystem executables: callers await the actual
+process and drain redirected output, not infer completion from a returned prompt.
+
+### Request, profile and outcome
+
+Illustrative request (names/schema to freeze in S01/S13):
+
+```json
+{
+  "schemaVersion": 1,
+  "jobId": "job-0042",
+  "operation": "analyze-and-propose",
+  "inputPath": "D:\\Uploads\\capture.mp4",
+  "hints": {
+    "preferredSourceProfile": "wowza-capture-v1"
+  },
+  "resultPath": "D:\\Jobs\\job-0042.result.json",
+  "logging": {
+    "destination": "file",
+    "path": "D:\\Jobs\\job-0042.events.jsonl",
+    "minimumLevel": "info"
+  }
+}
+```
+
+`wowza-capture-v1` is an example profile ID, not an implemented detector or a
+claim that every Wowza output has a unique signature. The same applies to OBS,
+phone models and previously successful reference recordings.
+
+Separate three concepts:
+
+- **Hints:** preferred source/profile, known capture settings or reference file;
+  determine search order, not observed facts.
+- **Recovery profile:** versioned detector/strategy/parameter defaults and
+  compatibility preconditions, with provenance from previous evaluated jobs.
+- **Authorization policy:** allowed operations, parameter bounds, loss/timing
+  permissions, resource limits and required output checks.
+
+Save and load profiles in both GUI and headless workflows. Never execute arbitrary
+commands supplied in a profile. Known strategy IDs own typed, validated parameter
+schemas; explicit overrides have documented precedence over profile defaults.
+Resolve to a complete immutable effective configuration and record its digest,
+tool/rule versions and evidence. Changing a file on disk after resolution cannot
+change the running job.
+
+A hint to "check Wowza first" prioritizes that detector. A required-source
+constraint is different: contradiction or inadequate evidence blocks that
+workflow. Preserve competing matches and unknown/unseen-source outcomes; a copied
+tag or familiar box layout never authorizes repair by itself.
+
+Two execution modes share the same invariants:
+
+1. Propose alternatives, then execute an explicitly approved exact plan.
+2. Analyze and execute only within a caller-supplied, versioned preauthorization
+   policy. Bind the resulting plan to current evidence, record why every action
+   was permitted, and require the same postconditions as interactive repair.
+
+Policy authorization is not approval of any guessed plan. Unknown applicability,
+conflicting evidence, broader losses or failed output checks return
+`needs-review`/rejected; never launch a dialog or escalate to another policy.
+Past successful parameters are a starting point, not permission to skip checks.
+
+"Deterministic" describes an operation with satisfied preconditions, not a
+producer label. Finalization needs sufficient surviving sample/configuration/
+timing evidence; a missing `moov` may not supply it. Timestamp repair requires a
+specific demonstrable defect and justified replacement, preserving reorder,
+edits, VFR and A/V relationships. Metadata removal uses an explicit allowlist:
+descriptive tags differ from decoder configuration, orientation and color/HDR
+signaling. Do not offer "erase all metadata" as a universally safe optimization.
+
+Separate job execution status, findings/coverage, and artifact disposition in the
+final versioned result. Define stable exit categories for completed operations,
+review required, invalid request, processing failure and cancellation; the result
+carries detail. A completed analysis can contain serious media findings. A missing
+or mismatched final result after crash is never success, regardless of partial logs.
+Result writes follow exclusive/no-overwrite publication. Retrying a job ID does
+not authorize overwriting prior artifacts or automatically resuming writes.
+Callers own their launch timeout; GUI owns its worker and cancels/terminates its
+owned tree on close. A raw crash may prevent a final event: report it from the
+supervisor/process exit, not pretend the worker logged a graceful completion.
+
+## 10. Shared logging and diagnostics
+
+GUI and headless mode use the same event producers and event schema. Logging is
+not a second validation engine: finding events reference durable finding IDs,
+scope and evidence. UI filters do not change the stored assessment.
+
+Use two **categories**, not two competing severities:
+
+- `application`: startup/version, request validation, session/source lifecycle,
+  scheduling, GUI actions, authorization, publication, resource and process errors.
+- `media`: format/codec checks, findings, strategy decisions and backend lifecycle/
+  output. Identify the specific check/strategy/tool with a component field.
+
+Start with `debug`, `info`, `warning`, `error`. Normal runs log milestones,
+findings and decisions; per-box/sample tracing and verbose tool lines require
+debug and limits. Diagnostic severity is a separate field from event level.
+Capture backend stderr as backend output, not automatically as an error.
+
+An event includes schema version, UTC timestamp with offset, process ID, per-process
+sequence, monotonic elapsed time, job/session/operation IDs, category, level,
+stable event code, message and bounded structured properties/evidence references.
+Cross-process timestamps do not impose a perfect total order; preserve origin
+sequence and collector receipt time. Retain the backend's own timestamp as data.
+
+Log initialization begun/completed/failed; file existence/open result; detected
+format with evidence and uncertainty (not extension alone); check start/end and
+coverage; findings; selected/rejected strategies and parameter provenance;
+backend version/launch/exit/timeout; user actions such as open/analyze/select
+workflow/approve/cancel/export; artifact evaluation/publication and shutdown.
+Log navigation selections at debug, not every hover/repaint/pixel. Do not imply
+initialization succeeded until its checks actually finish.
+
+The caller selects stdout or file. Recommended wire/file format is UTF-8 JSON
+Lines; the GUI formats the same events for humans. GUI default is a unique
+bounded session file with its location visible. Stdout, when selected, contains
+only these events, never raw child output, banners or final-result JSON mixed
+into the stream. The final result is separate. Stderr is for bootstrap/sink
+failure diagnostics where available; do not silently substitute sinks.
+
+Initialize a bounded bootstrap event buffer before request processing; after
+sink selection flush it in order. Minimal launcher switches for log destination
+can report malformed-request failures; reject conflicts with request settings.
+If neither a valid sink nor stderr is available, expose failure via exit status
+and any safely available result destination, never a modal dialog.
+
+Drain child output concurrently into bounded records and queues; slow/full/broken
+sinks must not deadlock media work or consume unbounded RAM. Optional debug lines
+may be dropped with explicit counts. Required decisions/findings are durably
+retained or the job stops before accepted publication with a logging failure.
+Set sink deadlines, file quotas/rotation and a retention policy; do not silently
+drop required audit events. File logs/results cannot alias inputs, references or
+candidate paths. Every file sink uses explicit owned paths and no accidental
+overwrite. Redact secrets and bound hostile metadata/control characters; do not
+dump full payloads or unfiltered environment variables. No telemetry/upload.

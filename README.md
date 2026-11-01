@@ -4,7 +4,9 @@ Planning a local, evidence-first MP4 inspection, validation, and best-effort
 recovery workstation for streaming operators.
 
 **Status: research and design proposal, not an implemented application.**
-The intended desktop is C# / WinForms, with an independently usable .NET engine.
+The intended desktop is C# / WinForms, backed by an isolated processing process
+also usable without a GUI through structured job files. An embedded .NET API
+is not a product requirement.
 The initial focus is H.264/AVC and AAC in MP4, including damaged files.
 
 ## Design documents

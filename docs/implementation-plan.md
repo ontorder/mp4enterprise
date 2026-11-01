@@ -3,6 +3,7 @@
 Status: proposed backlog after initial research and specialist review. Nothing
 below is implemented or tested. This is a dependency plan, not a calendar estimate
 or a promise to finish the entire product in one iteration.
+Revised 2026-11-01 for process-only integration, logging and decoded color checks.
 
 ## 1. Decisions and stop points
 
@@ -11,9 +12,11 @@ or a promise to finish the entire product in one iteration.
 | Desktop | Confirmed C# / WinForms, flat low-RDP controls, hideable preview | Already fixed |
 | Windows 10 | Confirmed required; exact edition/build still unspecified | Freezing runtime/support matrix and release acceptance |
 | Runtime/CPU | Propose .NET 10 LTS / x64; smoke-test actual Windows 10 machines and tools | S01 implementation baseline |
-| Tool modularity | User accepts separate assemblies; use typed adapters and optional native workers/tools | No broad plugin framework needed |
+| Process isolation | External integration and GUI media work use a separate windowless process, not hosted media DLLs | S01; native-tool containment cannot wait for frame preview |
+| Job transport | Recommend versioned UTF-8 request/result files; local duplex pipe for GUI queries; no base64/stdin requirement | S01 protocol and launch spike |
+| Logging | Same structured event schema in GUI/headless; selectable stdout/file, application/media categories | S01 including startup/invalid-request/sink failure |
 | Deployment/license | Framework-dependent plus separately versioned tools proposed; distribution rights not decided | Redistributing code/binaries or publishing a release |
-| Recovery interaction | Confirmed: propose workflows with evidence/data so the operator chooses | Fixed constraint on all recovery slices |
+| Recovery interaction | Propose evidence-backed choices; also allow explicitly bounded caller preauthorization, never signature-only execution | S13 and S23 authorization/acceptance contracts |
 | Default output policy | Recommend strict supported preservation; separately approved salvage policies | S13/S14 writer acceptance |
 | Session close | Propose cancel session-owned operations and await resource release; no background orphaning | S01 lifecycle tests |
 | Restart | Restart analysis from source; recognize incomplete artifacts, not resume interrupted media writes | S13 publication contract |
@@ -31,8 +34,10 @@ distinguish application compatibility from Microsoft's edition-specific support.
 Deliver **Open and inspect a file** end to end before a recovery engine:
 read-only stable input -> bounded box observations -> coverage -> WinForms
 structure view -> selected field/byte evidence -> local report. The identical
-engine use case must run from a non-UI .NET test/client without launching a CLI.
-No FFmpeg dependency for this slice.
+engine use case must run through a windowless process from a non-UI caller using
+a structured request, result and logs. Internal unit tests may invoke the engine,
+but a public embedded .NET API is no longer a product goal. GUI media work uses
+the worker too. No FFmpeg dependency for this slice.
 
 S01 already needs truthful pinned partial coverage in its UI, report and API,
 including cancellation and budget exhaustion; do not defer that minimum to S06.
@@ -61,7 +66,7 @@ into an unreviewable parser/codec implementation.
 | ID | Deliverable | Depends on | Completion evidence |
 |---|---|---|---|
 | S00 | Windows 10/runtime/deployment spike and fixture conventions | Relevant decisions above | Minimal WinForms app on declared Windows 10 build; package/working-set measurements; no media binaries redistributed without policy |
-| S01 | Open and inspect bounded container layout end to end | S00 | Stable source lease; short-read/extended-header handling; bounded box pages; UI evidence selection; basic report; non-UI caller; cancellation/close tests |
+| S01 | Open and inspect bounded container layout end to end | S00 | Stable source lease; bounded box pages and UI evidence; request/result schema; windowless worker and minimal local query pipe; shared startup/media/action logging; external caller; safe report and lifecycle tests |
 | S02 | Supported field parsing and explanations | S01 | `ftyp`, movie/track/media headers and supported container children; raw/interpreted values, flags and byte links; unknown boxes retained; rule-help catalog starts here |
 | S03 | Sample index and virtual-row storage spike | S02 | One packed-index and one SQLite prototype evaluated on ordinal/time/range/filter queries and partial publication; choose one; virtual-control hierarchy/accessibility feasibility demonstrated |
 | S04 | Classic sample mapping, in focused table groups | S02, S03 | `stsc`, `stsz`/`stz2`, `stco`/`co64`, `stsd` association and timing-run counts; no expansion from untrusted counts; configuration changes/contradictions retained |
@@ -72,8 +77,8 @@ into an unreviewable parser/codec implementation.
 | S09 | FFprobe observations and bounded decode validation | S04, S05, S06 | Adapter capabilities/build identity; incremental output; stdout/stderr containment; full versus sampled decode coverage and concealment caveats; fake-backend failure cases |
 | S10 | AVC/AAC configuration, color/HDR and producer evidence | S04, S05 | NAL framing and parameter history, ASC variants, raw color/SEI evidence/conflicts, literal producer claims distinct from inferred hypotheses |
 | S11 | Optional frame stepping | S09, S10 | Presentation-identity mapping, decode-forward seek, bounded surfaces, repeated timestamp/field/edit cases, hide/release behavior, explicit color-conversion labeling |
-| S12 | Motion-vector/debug dependency capability spike | S11 | Actual frame-associated vector side data from selected build; unsupported path honest; no exact-reference claim from vector direction; decide worker/interop cost |
-| S13 | Recovery plan selection and preservation evaluator | S06, S07, S09, S10 | Evidence-backed alternatives; immutable approval; complete preservation ledger; source/candidate comparison seeded with known differences; job/publication fault model |
+| S12 | Motion-vector/debug dependency capability spike | S11 | Actual frame-associated vector side data from selected build; unsupported path honest; no exact-reference claim from vector direction; decide isolated native interop cost |
+| S13 | Recovery plan selection and preservation evaluator | S06, S07, S09, S10 | Evidence-backed alternatives; immutable approval or bound policy authorization; preservation ledger; source/candidate comparison; job/publication fault model |
 | S14 | First conservative remux/faststart candidate workflow | S13 | Explicit supported-track/metadata scope, owned scratch, no overwrite, reparse/decode/ledger evaluation, crash/disk/source-race tests; no blanket "lossless" label |
 | S15 | Narrow native container writer and deterministic repairs | S13, S14 | Documented supported rewrite subset, offset fixpoint/`co64` transitions, unknown-offset refusal, golden and round-trip/mutation evidence |
 | S16 | Dependency-aware damaged-range salvage | S10, S13, S14 | Verified supported restart/configuration boundaries, dependency loss, explicit gap/A-V policy and uncertain intervals; no "next I-frame" shortcut |
@@ -81,7 +86,9 @@ into an unreviewable parser/codec implementation.
 | S18 | Fingerprint/reference-ranking research | S10, S17 | Feature provenance, unknown/out-of-distribution outcome, remux/stripped/copied tags, held-out device/settings evaluation; no authenticated-encoder claim |
 | S19 | Bounded no-reference/boundary-recovery research | S10, S13, S16 | Constrained experiment in research document; frozen baselines, negative controls, ambiguity and resource limits; go/no-go decision, not mandatory shipping |
 | S20 | Explicit last-resort transcode workflow | S13, S14 | Operator-approved representation/timing/color policy, original retained, concealment/synthetic content and metadata changes reported |
-| S21 | Named target profiles and stable API packaging | S07 plus capabilities required by each profile | Real target/version matrix; no general "streaming ready"; API compatibility/documentation and package/license review |
+| S21 | Named target profiles and stable process-contract packaging | S07 plus capabilities required by each profile | Real target/version matrix; no general "streaming ready"; request/result/event compatibility, deployment and license review |
+| S22 | Decoded color-consistency checks | S09, S10 | Native-plane sampled/full scans; coverage and warning evidence; known mistagged fixtures and valid excursions; no automatic retagging from extrema; works without preview |
+| S23 | Reusable recovery profiles and constrained unattended jobs | S10, S13, S14 | Typed strategy settings, hint/required-source distinction, recorded effective config, versioned preauthorization and required postchecks; unknown/conflicting matches return needs-review |
 
 S08, S09 and S10 can proceed independently once their prerequisites hold.
 S11/S12 need not block the first writer release; reliable evidence and comparison
@@ -102,15 +109,22 @@ missing reference B pictures, open GOPs without a subsequent IDR, long-term
 references across nominal GOPs and truncated field pairs; abstain where safe
 boundaries cannot be established. S12 vector support does not meet this burden.
 
+S22 is independent of preview/MVs and should join deep inspection, not wait for
+repair. S23 initially uses a narrow reviewed detector/profile set; S18's broader
+fingerprint research is not a prerequisite. Additional strategies become eligible
+only after their own gates (S15-S20 as applicable). A prior successful job/profile
+does not bypass current source validation, candidate checks or permitted-loss rules.
+
 ## 4. Release gates
 
 | Gate | Required scope | Must not claim |
 |---|---|---|
 | R0: inspection alpha | S00-S07, lifecycle/resource and status-honesty fixtures | Complete bitstream/decoder validation, arbitrary MP4 support |
-| R1: deep inspection | R0 plus released parts of S08-S11; explicit support matrix | Missing side data means no vectors; decoding means no damage |
+| R1: deep inspection | R0 plus released parts of S08-S11/S22; explicit support matrix | Missing side data means no vectors; decoding means no damage; extrema prove intended range |
 | R2: conservative output | S13-S14, preservation/publication tests and distribution decisions | All metadata preserved without evidence; process success means repaired |
 | R3: advanced recovery | Each of S15-S17 independently meets its operation policy | Same camera guarantees reference compatibility; plausible timing is original timing |
 | RX: experimental | S18/S19 with bounded opt-in UI, measured gain and negative controls | Universal repair, calibrated confidence without calibration, silent fallback |
+| RA: unattended recovery | S23 plus the gate for each allowed strategy | Recognized producer guarantees repair; unknown evidence may be silently guessed |
 
 Transcode is independently gated by S20; it is never smuggled into a preservation
 workflow. A feature can remain unavailable when prerequisites or comparison
@@ -133,6 +147,11 @@ invalidates that evaluation; only its exact evaluated revision can be published.
 | Fragmentation | Inherited defaults, negative data offset, multiple `traf`/`trun`, overlaps, missing init/`tfdt` | Correct scope-specific results; MSE-only rules not universal corruption |
 | Codec | Multi-slice/field AVC, 1/2/4-byte NALs, SPS/PPS changes, reference B/open GOP, AAC variants | Distinct sample/picture identities; unsupported dependency/configuration states explicit |
 | Color/provenance | Container/VUI conflicts, changing HDR SEI, stripped/copied encoder tags, unknown device | Conflicts retained; no invented producer/HDR certainty |
+| Decoded color | Known limited/full mistags, valid super-white/ringing, low-contrast full range, bars/graphics, 8/10-bit, HDR, normalized backend output, concealed frames | Scoped excursion measurements and calibrated suspicion/abstention; no extrema-only retag or implicit pixel conversion |
+| Headless transport | Spaces/Unicode paths, large settings, duplicate/unknown fields, changed request/profile, invalid/missing output handles | Validated pinned config; no shell/console/modal; result/exit contract and no secret parameter dumping |
+| Process containment | Crash, stalled/modal backend, responsive heartbeat but no progress, disconnect/cancel, child stderr flood | Caller/GUI survives; deadlines kill owned work, no accepted artifact from incomplete result |
+| Logging | Same GUI/headless job, initialization failure, missing file, full disk, broken/slow stdout, debug flood, sink/source alias | Same semantic event codes; bounded output with recorded dropped debug counts, required audit retained or acceptance blocked |
+| Automation | Wrong/copied producer tag, conflicting hint, incompatible reused params, disallowed loss, failed postcheck | Skip/refuse/review-required without dialogs; fingerprint never substitutes for preconditions |
 | Decoder | Corrupt reference, concealment, reordered output, unsupported side data, crash/hang | Coverage and uncertainty survive output; owned worker termination and unavailable state |
 | Evidence revisions | Pause/cancel between table writes while querying; unrelated new observations | Coherent pinned pages/findings/plans; published partial generations never change meaning |
 | Retention/reopening | Storage pressure with active old revision; dispose unhashed source, modify in place and reopen | Retained records stay coherent or cursor explicitly expires; unverified reopened bytes get a new revision |
@@ -190,6 +209,8 @@ dependencies; optimize measured repaint and frame-transfer behavior first.
 Three independent initial reviews were reconciled into the documents, then all
 three specialists reviewed the written plan in a second round. They assess a
 proposal, not working code.
+That review predates the 2026-11-01 process/logging/color revisions; those changes
+are not represented as specialist-reviewed or executable validation.
 
 | Reviewer | Main challenge | Applied design response |
 |---|---|---|
@@ -225,7 +246,7 @@ future work.
 ## 8. Next implementation boundary
 
 After confirming the Windows 10 build and resolving the runtime spike, implement
-S01 only: open a stable file, inspect bounded box layout, show evidence and partial
-coverage in WinForms, export a small report, and exercise the same engine without
-the GUI. Review that actual vertical slice before expanding the sample model or
-starting any writer.
+S01 only: open a stable file in an isolated worker, inspect bounded box layout,
+show evidence and partial coverage in WinForms, export a small report, and exercise
+the same process contract from a headless caller with shared logging. Review
+that actual vertical slice before expanding the sample model or starting any writer.

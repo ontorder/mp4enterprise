@@ -1,6 +1,6 @@
 # Research and feasibility
 
-Research date: 2026-10-31. Public primary sources and upstream implementations
+Research dates: 2026-10-31 and 2026-11-01. Public primary sources and upstream implementations
 were inspected; no media, decoder, recovery experiment, benchmark, or conformance
 test was run. This is an evidence-based starting point, not completed standards
 research. Links to moving branches must be pinned before adopting behavior.
@@ -307,3 +307,44 @@ Outstanding before relevant implementation/release: normative edition/clauses;
 exact Windows 10 edition/build; project/tool licensing; full metadata-preservation
 inventory; selected index/UI control; target player/ingest profiles; authorized
 incident corpus; calibrated fingerprints; actual recovery gain and runtime cost.
+
+## 9. Process integration and color-consistency follow-up (2026-11-01)
+
+The public .NET assembly API proposal is superseded by a windowless external
+process contract. Internal engine modularity remains useful; it does not require
+customers to load a potentially crashing native component. A reusable recipe
+contains typed settings and authorization boundaries, not shell commands.
+
+Microsoft documents multiple one-way/duplex named pipes and independent standard
+handles. A Windows-subsystem program can use valid inherited stdout/stderr without
+a console; it must check for missing handles. A single stdin is therefore neither
+required nor a limit on available communication mechanisms. Prefer JSON job files
+for batch simplicity and local named pipes for interactive GUI control. Named pipes
+can be remote-capable, so explicitly restrict local IPC access.
+
+The CreateProcessW command-line limit is 32,767 characters including the terminator;
+shells can impose tighter limits. Base64 increases payload size and supplies no
+confidentiality, making it a poor default compared with a request-file path.
+
+For color, FFmpeg's `signalstats` implementation provides component statistics
+and broadcast-range excursion detection across supported planar YUV depths.
+QCTools demonstrates using statistics for investigation. Neither establishes that
+the intended range is recoverable from extrema. Some search summaries incorrectly
+suggest that 0/255 proves full range or that SDI reserved-code rules universally
+make such decoded MP4 pixels invalid; do not adopt those claims.
+
+Use the common nominal 8-bit YCbCr bounds (Y 16-235, Cb/Cr 16-240) as a
+measurement reference under an applicable declaration/profile, not a universal
+corruption rule. Compression and intentional excursions require false-positive
+controls. A full-range low-contrast image can occupy the same interval. Always
+distinguish metadata conflict, measured excursion and inferred mislabeling.
+Review the applicable normative quantization/transfer rules before implementing
+profile-specific findings. No pixel experiments or thresholds have been validated.
+
+| Source | Verified scope / limitation |
+|---|---|
+| [Windows named pipes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipes) | Multiple instances and duplex IPC; local-only use needs explicit access restrictions |
+| [GetStdHandle](https://learn.microsoft.com/en-us/windows/console/getstdhandle) | Windows-subsystem programs can use inherited standard handles; handles may be absent |
+| [CreateProcessW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw) | Command-line size and direct process launch semantics |
+| [FFmpeg signalstats source](https://github.com/FFmpeg/FFmpeg/blob/master/libavfilter/vf_signalstats.c) | Bounded per-frame component histograms/depth handling and range measurement capability; not an intended-range detector |
+| [QCTools filter descriptions](https://mediaarea.net/QCTools/Filter_Descriptions) | Existing component-statistics/excursion analysis UX; not normative proof or universal image-quality thresholds |

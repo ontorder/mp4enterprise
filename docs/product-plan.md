@@ -1,6 +1,6 @@
 # Product plan
 
-Status: proposed design, 2026-10-31. No implementation or media experiments yet.
+Status: proposed design, revised 2026-11-01. No implementation or media experiments yet.
 See [research](research.md) for evidence and [delivery](implementation-plan.md)
 for gates; phase labels below are not completion claims.
 
@@ -45,7 +45,7 @@ damage. "Decodes" and "matches the intended original" are different claims.
 | Conservative output | Explicitly approved candidate remux/faststart with preservation inventory | Narrow native table/offset repair after writer safety gates |
 | Content salvage | Not part of the first inspection release | Dependency-aware range extraction and explicit A/V timeline policy |
 | Missing metadata | Diagnose missing/truncated `moov`, identify surviving evidence | Reference-assisted reconstruction; constrained no-reference experiments |
-| API | Same typed use cases as the GUI, callable from .NET | Versioned library surface; an HTTP host only if an actual consumer needs one |
+| Process integration | Windowless worker, structured job/result files, same engine/events as GUI | Local duplex pipe for interactive queries; constrained profile-based automation, no embedded assembly requirement |
 | Reporting | Local human-readable and versioned machine-readable evidence report | Candidate comparison, optional bounded diagnostic bundle with explicit privacy consent |
 
 Initial support is deliberately asymmetric: a file may be inspectable without
@@ -161,6 +161,43 @@ SEI, and decoder reports may disagree. Missing metadata is not proof of SDR;
 BT.2020 alone is not proof of HDR. A tone-mapped/SDR RDP preview is not an HDR
 reference monitor. Record the preview conversion separately from source facts.
 
+Color validation must also compare **declarations with decoded sample evidence**,
+not merely list metadata. Show these findings in the ordinary warnings panel;
+a histogram/graph is not required.
+
+For ordinary 8-bit limited-range YCbCr, nominal luma is 16-235 and chroma 16-240,
+not 16-255; full-range 8-bit codes span 0-255. Ten-bit nominal limited ranges are
+64-940 and 64-960 respectively. Interpret components, bit depth and signal model
+before applying thresholds; these are not universal RGB/HDR validity rules.
+
+Offer a bounded sampled scan and an explicit full scan of decoded native planes
+**before** scaling, RGB conversion, range expansion, tone mapping or preview.
+Record pixel format/depth, active picture region, decoder/filter settings,
+frame identities, sample selection and coverage. If a backend silently normalizes
+range or cannot supply unchanged code values, that check is unavailable, not passed.
+Preview can remain hidden throughout.
+
+Use min/max, percentile summaries, proportions outside nominal bounds and
+persistence across frames/scenes, not one extreme pixel. Compression ringing,
+super-white/sub-black content, bars, fades, graphics, corruption and concealment
+can produce misleading statistics. Full-range content need not reach either
+endpoint. Even finding 0/255 does not prove that the correct interpretation is
+full range. Distinguish a measured excursion from a suspected signaling error.
+
+Examples of warning classes: container/VUI range conflict; sustained range
+distribution inconsistent with a declaration; clipping suspicion; midstream
+color-signaling change; missing/contradictory primaries/transfer/matrix or HDR
+metadata. Conflicts can be directly observed; intended primaries/transfer/matrix
+generally cannot be recovered from pixel distributions. Do not invent numerical
+confidence until calibrated with owned controls and false-positive cases.
+
+Each warning links declared fields and measured intervals with an explanation,
+coverage, alternatives and possible actions. A metadata-only retag and a pixel
+range conversion are different repairs. Retagging can fix a known wrong tag but
+can misinterpret correctly tagged content; conversion changes samples and may
+clip or double-expand values. Statistics alone never authorize either. Preserve
+container/bitstream consistency and recheck the selected policy after changes.
+
 Motion vectors are codec decoder/debug observations, not optical flow or an
 exact reference-picture graph. If the selected backend cannot export trustworthy
 frame-associated vectors, show unavailable. A full relationship view needs
@@ -182,7 +219,9 @@ Before execution, the plan shows exact input/reference identities, required
 evidence, tool/build versions, stream and metadata inventory, timing policy,
 expected/possible loss, unknowns, scratch/output estimates, and stopping budgets.
 Approval binds that plan revision. Changed evidence or strategy requires new
-approval.
+approval, unless execution stays entirely within an explicit caller-supplied
+automation policy (architecture section 9). Fingerprints can suggest a workflow;
+they cannot guarantee a working or faithfully recovered video.
 
 Candidate outcomes are separate:
 
@@ -211,8 +250,19 @@ framework-dependent deployment requires the Desktop Runtime, not just .NET Runti
 
 The requested recovery UX is **proposed workflows with evidence/data that help
 the operator choose**. Present alternatives, reasons, prerequisites and loss
-tradeoffs; require approval for the selected plan. Lossy salvage and transcode
-are never implicit fallbacks.
+tradeoffs; require approval for the selected plan or an explicit bounded
+preauthorization policy. Reusable settings can prioritize a suspected producer
+and previously successful parameters, but every input must satisfy the strategy's
+preconditions and every candidate must satisfy its acceptance policy. Uncertain
+headless work returns review-required rather than displaying a prompt.
+Lossy salvage and transcode are never implicit fallbacks.
+
+External use is always a separate process, not loading this application/media
+libraries into another application. Headless startup creates no console/window.
+GUI and automation share logging, including startup failures, input checks,
+findings, tool operations, user decisions and timestamped outcomes; callers
+choose stdout or a file. Categories separate application/media activity while
+ordinary levels control verbosity. See architecture sections 9-10.
 
 Application license, native-tool redistribution, exact Windows editions, and
 named compatibility targets remain open. These are explicit delivery gates, not
