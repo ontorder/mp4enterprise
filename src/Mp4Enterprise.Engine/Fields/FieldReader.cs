@@ -41,6 +41,9 @@ internal ref struct FieldReader
     public readonly ushort PeekU16(int ahead = 0) =>
         position + ahead + 2 <= data.Length ? BinaryPrimitives.ReadUInt16BigEndian(data[(position + ahead)..]) : (ushort)0;
 
+    public readonly uint PeekU24(int ahead = 0) =>
+        position + ahead + 3 <= data.Length ? (uint)(data[position + ahead] << 16 | data[position + ahead + 1] << 8 | data[position + ahead + 2]) : 0;
+
     public readonly uint PeekU32(int ahead = 0) =>
         position + ahead + 4 <= data.Length ? BinaryPrimitives.ReadUInt32BigEndian(data[(position + ahead)..]) : 0;
 

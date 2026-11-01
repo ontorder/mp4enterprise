@@ -83,9 +83,15 @@ internal static class MovieRules
         "The track header does not have the 'enabled' flag, so players that honour it will not present this track. A disabled video track makes a file look audio-only in those players.",
         "If this is unexpected, compare with the other tracks; a disabled track is normal for alternative-language or commentary tracks.");
 
+    public static readonly RuleInfo TrackNoSamples = new("movie.track-no-samples", Severity.Warning, FindingBasis.Interop,
+        "Track without samples",
+        "The sample size table of the track lists no samples, so there is nothing to present. Players drop an empty video or audio track, or refuse the whole file. A recorder that wrote the movie box before any frame was finished, or a trimming tool that cut everything away, leaves this behind.",
+        "If mdat is large, the media data is probably still in the file but nothing points to it; see the unreferenced-media-data finding.")
+    { MinSeverity = Severity.Info };
+
     public static IReadOnlyList<RuleInfo> All { get; } =
     [
         NoMovieHeader, ZeroMovieTimescale, NoTracks, DuplicateTrackId, ZeroTrackId, NextTrackIdLow, MissingBox,
-        ZeroMediaTimescale, StsdEmpty, StsdCountMismatch, EntryTooShort, HandlerEntryMismatch, TrackDisabled
+        ZeroMediaTimescale, StsdEmpty, StsdCountMismatch, EntryTooShort, HandlerEntryMismatch, TrackDisabled, TrackNoSamples
     ];
 }

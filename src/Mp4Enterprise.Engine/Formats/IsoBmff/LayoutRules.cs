@@ -50,6 +50,37 @@ internal static class LayoutRules
         "The scan stopped after reading the configured number of header bytes. Boxes after that point were not inspected.",
         "Raise the header byte budget if the file is legitimate.");
 
+    public static readonly RuleInfo NoMoov = new("layout.no-moov", Severity.Error, FindingBasis.Spec,
+        "No movie box (moov)",
+        "The file has no moov box, which holds the track list, the codec setup and the sample tables. Without it a player cannot find or decode anything, even if mdat is full of data. This is what an interrupted recording, upload or copy usually looks like, because most muxers write moov last. A file with only moof boxes is a media segment of a fragmented stream; it is played together with its initialization segment, which carries the moov.",
+        "Look at the size of mdat: a large mdat without moov is a recording that was never finalized. Its samples may be recoverable with the help of a reference file made by the same device or encoder settings.")
+    { Source = new("ISO/IEC 14496-12", "Movie Box (moov): exactly one"), MinSeverity = Severity.Info };
+
+    public static readonly RuleInfo MultipleMoov = new("layout.multiple-moov", Severity.Warning, FindingBasis.Spec,
+        "More than one movie box",
+        "The file contains several moov boxes, but exactly one is allowed. Players differ in which one they use, so the same file can play differently (or not at all) depending on the player. This appears when a recording was appended to or a tool concatenated files without rewriting the structure.",
+        "Compare the moov boxes in the box tree: the one that lists the most samples is usually the intended one.")
+    { Source = new("ISO/IEC 14496-12", "Movie Box (moov): exactly one") };
+
+    public static readonly RuleInfo NoFtyp = new("layout.no-ftyp", Severity.Info, FindingBasis.Interop,
+        "No file type box (ftyp)",
+        "ISO base media files start with a file type box that lists the brands the file complies with. Old QuickTime movies do not have one and are still valid, but many tools and web servers use it to recognise the format.",
+        "Nothing to do for QuickTime (.mov) files. For an MP4 file a missing ftyp suggests the first bytes of the file were lost or overwritten.");
+
+    public static readonly RuleInfo FtypNotFirst = new("layout.ftyp-not-first", Severity.Info, FindingBasis.Spec,
+        "File type box is not the first box",
+        "The file type box has to come before any variable-length box such as moov, mdat or free. Tools that sniff the format from the first bytes of a file (some upload services, browsers and thumbnailers) can fail to recognise a file that starts with something else.",
+        "Check what comes before ftyp in the box tree; a stray free or wide box is harmless to most players.")
+    { Source = new("ISO/IEC 14496-12", "File Type Box (ftyp): before any variable-length box") };
+
+    public static readonly RuleInfo MoovAfterMdat = new("layout.moov-after-mdat", Severity.Info, FindingBasis.Interop,
+        "Movie box is after the media data",
+        "moov comes after mdat, so a player that downloads the file from the start cannot begin playback until the end of the file has been read (or a second request fetches the tail). It is the usual layout of a file that was just recorded.",
+        "For streaming and progressive download, rewrite the file with the movie box in front (the 'fast start' layout).");
+
     public static IReadOnlyList<RuleInfo> All { get; } =
-        [TruncatedBoxHeader, TruncatedExtendedHeader, InvalidBoxExtent, BoxExceedsFile, FormatUnconfirmed, DepthBudget, BoxBudget, HeaderBudget];
+    [
+        TruncatedBoxHeader, TruncatedExtendedHeader, InvalidBoxExtent, BoxExceedsFile, FormatUnconfirmed, DepthBudget, BoxBudget,
+        HeaderBudget, NoMoov, MultipleMoov, NoFtyp, FtypNotFirst, MoovAfterMdat
+    ];
 }

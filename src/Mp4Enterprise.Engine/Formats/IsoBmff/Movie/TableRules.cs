@@ -78,8 +78,8 @@ internal static class TableRules
     public static readonly RuleInfo StscSampleMismatch = new("table.stsc-sample-mismatch", Severity.Error, FindingBasis.Spec,
         "Chunk tables do not account for all samples",
         "Following stsc and stco/co64, the samples that fit into the chunks are fewer or more than the sample count in stsz/stz2. Samples that cannot be placed in a chunk cannot be located in the file.",
-        "Typical for a recording whose chunk tables were not finished; the missing samples may still exist in mdat.")
-    { Source = new("ISO/IEC 14496-12", "Sample To Chunk Box / Chunk Offset Box / Sample Size Box") };
+        "Typical for a recording whose chunk tables were not finished; the missing samples may still exist in mdat. Chunk tables that could hold more samples than stsz lists are only a warning: the surplus has no size and is ignored.")
+    { Source = new("ISO/IEC 14496-12", "Sample To Chunk Box / Chunk Offset Box / Sample Size Box"), MinSeverity = Severity.Warning, MaxSeverity = Severity.Error };
 
     public static readonly RuleInfo StssOrder = new("table.stss-order", Severity.Warning, FindingBasis.Interop,
         "Sync sample numbers are not in increasing order",

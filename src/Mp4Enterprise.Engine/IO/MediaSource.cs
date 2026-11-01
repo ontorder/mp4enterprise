@@ -116,6 +116,13 @@ internal sealed class PageReader(IMediaSource source, int pageSize = 4096, Analy
         return total;
     }
 
+    /// <summary>Reads exactly the requested bytes. A short read inside the length the source reported means the file changed under the analysis.</summary>
+    public void ReadExact(long offset, Span<byte> destination)
+    {
+        if (Read(offset, destination) != destination.Length)
+            throw new SourceChangedException($"The source returned fewer bytes than expected at offset {offset:N0}.");
+    }
+
     private void Account(int bytes)
     {
         FetchedBytes += bytes;
