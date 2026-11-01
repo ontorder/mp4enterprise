@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "jobId": "inspection-001",
+  "operation": "inspect",
+  "inputPath": "C:\\Media\\input.mp4",
+  "resultPath": "C:\\Jobs\\inspection-001.result.json",
+  "limits": {
+    "maxBoxes": 10000,
+    "maxDepth": 24,
+    "maxHeaderBytes": 1048576,
+    "timeoutSeconds": 60
+  },
+  "logging": {
+    "destination": "file",
+    "path": "C:\\Jobs\\inspection-001.events.jsonl",
+    "minimumLevel": "info"
+  }
+}

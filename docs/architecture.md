@@ -1,7 +1,8 @@
 # Architecture and data model
 
-Status: proposed modular monolith, not implemented. The names below describe
-responsibilities and candidate contracts, not a frozen public API.
+Status: architecture roadmap with a bounded phase 1 header inspector implemented.
+README describes the current executable contract; later capabilities below are
+proposals, not implemented or frozen public APIs.
 Revised 2026-11-01: integration is process-based, not an embedded library API.
 The engine remains modular internally; GUI and callers do not host media tools.
 
@@ -52,15 +53,19 @@ Mp4Enterprise.Adapters.FFmpeg -> Engine, Core
 Mp4Enterprise.Contracts -> Core
   Versioned process requests/results/events and paged query messages
 
-Mp4Enterprise.Worker -> Engine, Contracts, Adapters.FFmpeg
+Mp4Enterprise.Hosting -> Contracts
+  Shared bounded logging, local pipe transport, process ownership and result files
+
+Mp4Enterprise.Worker -> Engine, Hosting (and future Adapters.FFmpeg)
   Windowless executable; processing composition root; job and IPC host
 
-Mp4Enterprise.WinForms -> Contracts
+Mp4Enterprise.WinForms -> Hosting (Contracts transitively)
   Feature views/presenters and process client; never loads media libraries
 ```
 
-Add an Untrunc adapter when its slice exists. The processing boundary is a
-process from the first slice, not an assembly loaded by a consumer or the GUI.
+The FFmpeg and Untrunc adapter projects are deferred until their slices exist.
+The processing boundary is a process from the first slice, not an assembly
+loaded by a consumer or the GUI.
 Further isolate native library access in owned helper processes where necessary;
 external executables already provide that boundary. DLL separation by itself
 does not contain native crashes or modal dialogs. Do not add a service/network

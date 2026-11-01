@@ -1,6 +1,8 @@
 # Product plan
 
-Status: proposed design, revised 2026-11-01. No implementation or media experiments yet.
+Status: product roadmap, revised 2026-11-01. The bounded read-only header
+inspection slice is implemented; see README for actual capabilities. Decoder,
+color, recovery and corpus experiments remain future work.
 See [research](research.md) for evidence and [delivery](implementation-plan.md)
 for gates; phase labels below are not completion claims.
 
@@ -236,10 +238,9 @@ means recovery percentage is unknown, not 100%.
 
 ## 7. Confirmed direction and remaining decisions
 
-The user confirmed that **Windows 10 must also work**. Propose x64 and .NET 10
-LTS, but verify the actual Windows 10 edition/build and installed tool binaries
-before locking the support matrix. Microsoft's current support tables distinguish
-specific Windows 10 LTSC/Enterprise releases; runtime compatibility and vendor
+The user confirmed **Windows 10 22H2 x64**. The first implementation uses .NET 10
+LTS; verify it on that target before claiming compatibility. Microsoft's current
+support tables distinguish specific Windows 10 LTSC/Enterprise releases; runtime compatibility and vendor
 support are not interchangeable. Do not silently substitute Windows 11 only.
 
 The user accepts tools in different assemblies where necessary. This approves

@@ -1,0 +1,42 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Mp4Enterprise.Engine\Mp4Enterprise.Engine.csproj" />
+    <ProjectReference Include="..\..\src\Mp4Enterprise.Hosting\Mp4Enterprise.Hosting.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Mp4Enterprise.Worker\Mp4Enterprise.Worker.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Mp4Enterprise.WinForms\Mp4Enterprise.WinForms.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Target Name="CopyWorker" AfterTargets="Build">
+    <ItemGroup>
+      <WorkerFiles Include="..\..\src\Mp4Enterprise.Worker\bin\$(Configuration)\net10.0\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WorkerFiles)" DestinationFolder="$(OutDir)worker" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyDesktop" AfterTargets="Build">
+    <ItemGroup>
+      <DesktopFiles Include="..\..\src\Mp4Enterprise.WinForms\bin\$(Configuration)\net10.0-windows\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(DesktopFiles)" DestinationFiles="@(DesktopFiles->'$(OutDir)desktop\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

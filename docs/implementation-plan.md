@@ -1,8 +1,10 @@
 # Implementation slices and release gates
 
-Status: proposed backlog after initial research and specialist review. Nothing
-below is implemented or tested. This is a dependency plan, not a calendar estimate
-or a promise to finish the entire product in one iteration.
+Status: dependency backlog after initial research and specialist review, not a
+calendar estimate. The bounded S01 implementation is now available; see README
+for supported behavior, commands and limitations. Later slices remain planned.
+S00 has a framework-dependent package and current-host smoke checks, but Windows
+10 22H2 x64 target qualification and RDP/resource measurements remain pending.
 Revised 2026-11-01 for process-only integration, logging and decoded color checks.
 
 ## 1. Decisions and stop points
@@ -10,8 +12,8 @@ Revised 2026-11-01 for process-only integration, logging and decoded color check
 | Decision | Current disposition | Must be settled before |
 |---|---|---|
 | Desktop | Confirmed C# / WinForms, flat low-RDP controls, hideable preview | Already fixed |
-| Windows 10 | Confirmed required; exact edition/build still unspecified | Freezing runtime/support matrix and release acceptance |
-| Runtime/CPU | Propose .NET 10 LTS / x64; smoke-test actual Windows 10 machines and tools | S01 implementation baseline |
+| Windows 10 | Confirmed target: Windows 10 22H2 x64; actual target-machine qualification pending | Support claim and release acceptance |
+| Runtime/CPU | .NET 10 LTS / x64 implemented; smoke-test actual Windows 10 target before support claims | Target qualification |
 | Process isolation | External integration and GUI media work use a separate windowless process, not hosted media DLLs | S01; native-tool containment cannot wait for frame preview |
 | Job transport | Recommend versioned UTF-8 request/result files; local duplex pipe for GUI queries; no base64/stdin requirement | S01 protocol and launch spike |
 | Logging | Same structured event schema in GUI/headless; selectable stdout/file, application/media categories | S01 including startup/invalid-request/sink failure |
@@ -30,6 +32,12 @@ Windows 10 compatibility must be measured, not inferred from Windows 11 success;
 distinguish application compatibility from Microsoft's edition-specific support.
 
 ## 2. First useful release
+
+Implementation note: phase 1 is the bounded layout/worker/UI slice, not all of
+R0 (which still requires S02-S07). It uses in-memory capped header observations,
+a single published result revision and virtual page queries. Shared technical
+logging/pipe/process/export helpers live in `Hosting`; optional tool adapters
+have not been created. Runtime behavior and current deviations are in README.
 
 Deliver **Open and inspect a file** end to end before a recovery engine:
 read-only stable input -> bounded box observations -> coverage -> WinForms
