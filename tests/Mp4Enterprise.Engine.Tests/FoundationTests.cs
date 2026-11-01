@@ -146,6 +146,7 @@ public sealed class FoundationTests
     [InlineData("smp:2:1000000")]
     [InlineData("gap:4096")]
     [InlineData("fnd:9")]
+    [InlineData("gop:1:12")]
     public void EntityKeyRoundTripsItsCanonicalText(string text)
     {
         Assert.True(EntityKey.TryParse(text, out var key));
@@ -164,6 +165,7 @@ public sealed class FoundationTests
     [InlineData("file:1")]
     [InlineData("SMP:1:2")]
     [InlineData("smp:1: 2")]
+    [InlineData("gop:3")]
     public void EntityKeyRejectsAnythingThatIsNotCanonical(string text)
     {
         Assert.False(EntityKey.TryParse(text, out _));
@@ -174,6 +176,7 @@ public sealed class FoundationTests
     {
         Assert.Equal(3, EntityKey.Sample(3, 9).TrackOrdinal);
         Assert.Equal(2, EntityKey.Second(2, 4).TrackOrdinal);
+        Assert.Equal(2, EntityKey.Gop(2, 4).TrackOrdinal);
         Assert.Equal(0, EntityKey.Box(3).TrackOrdinal);
         Assert.Equal(0, EntityKey.File.TrackOrdinal);
     }

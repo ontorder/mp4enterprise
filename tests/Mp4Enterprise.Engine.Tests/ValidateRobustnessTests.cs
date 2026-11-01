@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Features.IndexSamples;
+using Mp4Enterprise.Engine.Features.OpenMedia;
 using Mp4Enterprise.TestSupport;
 
 namespace Mp4Enterprise.Engine.Tests;
@@ -39,6 +40,7 @@ public sealed class ValidateRobustnessTests
         foreach (var finding in analyzed.Everything)
         {
             if (string.IsNullOrWhiteSpace(finding.Message)) Assert.Fail($"{context}: {finding.RuleId} has no message.");
+            if (RuleCatalog.Default.Find(finding.RuleId) is null) Assert.Fail($"{context}: {finding.RuleId} is not in the rule catalog.");
             if (finding.Offset is < 0) Assert.Fail($"{context}: {finding.RuleId} has the offset {finding.Offset}.");
             // Sample and chunk positions come from the tables and may point anywhere; box and field offsets lie in the file.
             var structural = finding.RuleId.StartsWith("layout.", StringComparison.Ordinal) || finding.RuleId.StartsWith("movie.", StringComparison.Ordinal)
