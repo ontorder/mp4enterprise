@@ -29,6 +29,8 @@ internal sealed record BoxNode(int Index, int ParentIndex, int Depth, string Typ
     public long PayloadOffset => Offset + HeaderSize;
     public long PayloadSize => Math.Max(0, AvailableSize - HeaderSize);
     public long End => Offset + AvailableSize;
+    /// <summary>The box was already reported as damaged at the layout level (cut by the end of the file or of its parent, or with an impossible size); parsers stay quiet about fields inside it.</summary>
+    public bool IsCut => Disposition is not (BoxDisposition.Leaf or BoxDisposition.Container);
     /// <summary>Opaque address of this box: the node index in the pre-order box list.</summary>
     public EntityKey Key => EntityKey.Box(Index);
 }

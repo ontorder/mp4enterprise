@@ -35,6 +35,18 @@ internal ref struct FieldReader
     public readonly ReadOnlySpan<byte> Rest => data[position..];
     public readonly FieldRecorder? Recorder => recorder;
 
+    /// <summary>Looks at upcoming bytes without consuming them, so a meaning that depends on the value can be computed before the field is read. Returns 0 past the end.</summary>
+    public readonly byte PeekU8(int ahead = 0) => position + ahead + 1 <= data.Length ? data[position + ahead] : (byte)0;
+
+    public readonly ushort PeekU16(int ahead = 0) =>
+        position + ahead + 2 <= data.Length ? BinaryPrimitives.ReadUInt16BigEndian(data[(position + ahead)..]) : (ushort)0;
+
+    public readonly uint PeekU32(int ahead = 0) =>
+        position + ahead + 4 <= data.Length ? BinaryPrimitives.ReadUInt32BigEndian(data[(position + ahead)..]) : 0;
+
+    public readonly ulong PeekU64(int ahead = 0) =>
+        position + ahead + 8 <= data.Length ? BinaryPrimitives.ReadUInt64BigEndian(data[(position + ahead)..]) : 0;
+
     public void Enter(string id, string name, string? meaning = null) =>
         recorder?.Enter(id, name, baseOffset + position, 0, "", meaning);
 

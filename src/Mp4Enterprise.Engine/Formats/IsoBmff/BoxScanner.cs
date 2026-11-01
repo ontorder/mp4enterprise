@@ -30,32 +30,15 @@ internal static class BoxScanner
 
     private enum Mode : byte { Normal, Udta, IlstItems, Entries }
 
-    private enum EntryKind : byte { Unknown, Visual, Audio, Other }
+    private readonly record struct Region(long Start, long End, int Parent, int Depth, Mode Mode, SampleEntryKind Hint, bool Clipped);
 
-    private readonly record struct Region(long Start, long End, int Parent, int Depth, Mode Mode, EntryKind Hint, bool Clipped);
-
-    private readonly record struct Descent(bool Container, int Prefix, Mode Mode = Mode.Normal, EntryKind Hint = EntryKind.Unknown);
+    private readonly record struct Descent(bool Container, int Prefix, Mode Mode = Mode.Normal, SampleEntryKind Hint = SampleEntryKind.Unknown);
 
     private static readonly HashSet<uint> PlainContainers =
     [
         Fcc.Moov, Fcc.Trak, Fcc.Mdia, Fcc.Minf, Fcc.Stbl, Fcc.Edts, Fcc.Dinf, Fcc.Mvex, Fcc.Moof, Fcc.Traf, Fcc.Mfra,
         Fcc.Tref, Fcc.Sinf, Fcc.Schi, Fcc.Rinf, Fcc.Wave, Fcc.Cmov, Fcc.Iprp, Fcc.Ipco, Fcc.Of("tapt")
     ];
-
-    private static readonly HashSet<uint> VisualEntries = new[]
-    {
-        "avc1", "avc2", "avc3", "avc4", "hvc1", "hev1", "hvc2", "hev2", "dvh1", "dvhe", "dva1", "dvav", "mp4v", "s263",
-        "h263", "av01", "vp08", "vp09", "vvc1", "vvi1", "encv", "apch", "apcn", "apcs", "apco", "ap4h", "ap4x", "jpeg",
-        "mjpa", "mjpb", "png ", "rle ", "rpza", "smc ", "cvid", "svq1", "svq3", "dvc ", "dvcp", "dvpp", "dv5n", "dv5p",
-        "dvhp", "dvh5", "dvh6", "AVdn", "AVdh", "icod", "2vuy", "yuv2", "v210", "mjp2"
-    }.Select(Fcc.Of).ToHashSet();
-
-    private static readonly HashSet<uint> AudioEntries = new[]
-    {
-        "mp4a", "ac-3", "ec-3", "ac-4", "alac", "enca", "samr", "sawb", "sawp", "Opus", "fLaC", "mhm1", "mhm2", "sowt",
-        "twos", "in24", "in32", "fl32", "fl64", "lpcm", "ulaw", "alaw", ".mp3", "ima4", "ipcm", "fpcm", "dtsc", "dtse",
-        "dtsh", "dtsl", "dtsx", "mlpa", "agsm"
-    }.Select(Fcc.Of).ToHashSet();
 
     private sealed class Walker(IMediaSource source, AnalysisBudget budget, FindingSink findings, BoxScanOptions options)
     {
@@ -75,7 +58,7 @@ internal static class BoxScanner
 
         public BoxScanResult Run()
         {
-            stack.Push(new Region(0, source.Length, -1, 0, Mode.Normal, EntryKind.Unknown, false));
+            stack.Push(new Region(0, source.Length, -1, 0, Mode.Normal, SampleEntryKind.Unknown, false));
             while (stopReason is null && stack.TryPop(out var region)) Walk(region);
 
             var coverage = new List<CoverageEntry>();
@@ -227,12 +210,12 @@ internal static class BoxScanner
                 case Mode.IlstItems:
                     return new Descent(true, 0);
                 case Mode.Entries:
-                    var kind = KindOf(type);
-                    if (kind == EntryKind.Unknown) kind = region.Hint;
+                    var kind = SampleEntryKinds.Of(type);
+                    if (kind == SampleEntryKind.Unknown) kind = region.Hint;
                     return kind switch
                     {
-                        EntryKind.Visual => new Descent(true, 78),
-                        EntryKind.Audio => new Descent(true, AudioEntryPrefix(payloadOffset, payloadAvailable)),
+                        SampleEntryKind.Visual => new Descent(true, SampleEntryKinds.VisualPrefix),
+                        SampleEntryKind.Audio => new Descent(true, AudioEntryPrefix(payloadOffset, payloadAvailable)),
                         _ => default
                     };
             }
@@ -244,43 +227,23 @@ internal static class BoxScanner
             return PlainContainers.Contains(type) ? new Descent(true, 0) : default;
         }
 
-        private static EntryKind KindOf(uint type) =>
-            VisualEntries.Contains(type) ? EntryKind.Visual : AudioEntries.Contains(type) ? EntryKind.Audio : EntryKind.Unknown;
-
         /// <summary>The handler of the track that owns an stbl, taken from the earlier hdlr sibling of its minf.</summary>
-        private EntryKind HandlerKind(int stbl)
+        private SampleEntryKind HandlerKind(int stbl)
         {
-            if (stbl < 0) return EntryKind.Unknown;
+            if (stbl < 0) return SampleEntryKind.Unknown;
             var minf = nodes[stbl].ParentIndex;
-            if (minf < 0) return EntryKind.Unknown;
+            if (minf < 0) return SampleEntryKind.Unknown;
             var mdia = nodes[minf].ParentIndex;
-            if (mdia < 0 || !handlers.TryGetValue(mdia, out var handler)) return EntryKind.Unknown;
-            return handler == Fcc.Vide ? EntryKind.Visual : handler == Fcc.Soun ? EntryKind.Audio : EntryKind.Other;
+            if (mdia < 0 || !handlers.TryGetValue(mdia, out var handler)) return SampleEntryKind.Unknown;
+            return SampleEntryKinds.OfHandler(handler);
         }
 
-        /// <summary>
-        /// Bytes that precede the child boxes of an audio sample entry: 28 for ISO and QuickTime version 0, 44 for
-        /// QuickTime version 1 (four extra 32-bit fields), 64 for QuickTime version 2. ISO entry version 1 also has
-        /// version 1 in the same field but no extra fields, so a version-1 entry is told apart by whether a plausible
-        /// box header sits right after the common 28 bytes.
-        /// </summary>
         private int AudioEntryPrefix(long payloadOffset, long payloadAvailable)
         {
-            if (payloadAvailable < 28) return 28;
-            Span<byte> version = stackalloc byte[2];
-            ReadExact(payloadOffset + 8, version);
-            switch (BinaryPrimitives.ReadUInt16BigEndian(version))
-            {
-                case 2:
-                    return 64;
-                case 1:
-                    if (payloadAvailable < 44) return 28;
-                    Span<byte> probe = stackalloc byte[8];
-                    ReadExact(payloadOffset + 28, probe);
-                    return LooksLikeBoxHeader(probe, payloadAvailable - 28) ? 28 : 44;
-                default:
-                    return 28;
-            }
+            Span<byte> head = stackalloc byte[36];
+            var count = (int)Math.Min(head.Length, payloadAvailable);
+            ReadExact(payloadOffset, head[..count]);
+            return SampleEntryKinds.AudioPrefix(head[..count], payloadAvailable);
         }
 
         /// <summary>ISO meta is a full box (4 extra bytes); QuickTime meta is a plain box. A zero word means version/flags.</summary>
@@ -290,16 +253,7 @@ internal static class BoxScanner
             Span<byte> head = stackalloc byte[8];
             ReadExact(payloadOffset, head);
             if (BinaryPrimitives.ReadUInt32BigEndian(head) == 0) return 4;
-            return LooksLikeBoxHeader(head, payloadAvailable) ? 0 : 4;
-        }
-
-        private static bool LooksLikeBoxHeader(ReadOnlySpan<byte> head, long available)
-        {
-            var size = BinaryPrimitives.ReadUInt32BigEndian(head);
-            if (size < 8 || size > available) return false;
-            foreach (var b in head.Slice(4, 4))
-                if (b < 0x20 || b > 0x7E && b != 0xA9) return false;
-            return true;
+            return SampleEntryKinds.LooksLikeBoxHeader(head, payloadAvailable) ? 0 : 4;
         }
 
         private bool LimitReached(in Region region, long offset)
