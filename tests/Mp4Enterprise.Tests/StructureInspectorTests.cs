@@ -37,7 +37,7 @@ public sealed class StructureInspectorTests
         using var inspector = new StructureInspector(files.Write("bad.mp4", new byte[length]));
         var result = await inspector.InspectAsync(new(), default);
         Assert.Equal(InspectionState.Partial, result.Summary.State);
-        Assert.Contains(result.Findings, f => f.Code == "format-unconfirmed");
+        Assert.Contains(result.Findings, f => f.RuleId == "layout.format-unconfirmed");
     }
 
     [Theory]
@@ -51,7 +51,7 @@ public sealed class StructureInspectorTests
         System.Text.Encoding.ASCII.GetBytes(type).CopyTo(data, 4);
         using var inspector = new StructureInspector(files.Write("bad.mp4", data));
         var result = await inspector.InspectAsync(new(), default);
-        Assert.Contains(result.Findings, f => f.Code == "truncated-extended-header");
+        Assert.Contains(result.Findings, f => f.RuleId == "layout.truncated-extended-header");
         Assert.Equal("truncated-header", Assert.Single(result.Boxes).Disposition);
     }
 
@@ -68,7 +68,7 @@ public sealed class StructureInspectorTests
         var result = await inspector.InspectAsync(new(), default);
         Assert.Equal(24, result.Boxes[1].HeaderSize);
         Assert.Equal(ulong.MaxValue, result.Boxes[2].DeclaredSize);
-        Assert.Contains(result.Findings, f => f.Code == "invalid-box-extent");
+        Assert.Contains(result.Findings, f => f.RuleId == "layout.invalid-box-extent");
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class StructureInspectorTests
         using var inspector = new StructureInspector(files.Write("zero.mp4",
             TestFiles.Join(TestFiles.Box("moov", child), TestFiles.Box("mdat"))));
         var result = await inspector.InspectAsync(new(), default);
-        Assert.Contains(result.Findings, f => f.Code == "invalid-box-extent" && f.Offset == 8);
+        Assert.Contains(result.Findings, f => f.RuleId == "layout.invalid-box-extent" && f.Offset == 8);
         Assert.Equal("mdat", result.Boxes[^1].Type);
     }
 
@@ -107,7 +107,7 @@ public sealed class StructureInspectorTests
         Assert.Equal("box-budget", count.Summary.StopReason);
         Assert.Equal(2, count.Boxes.Count);
         var depth = await inspector.InspectAsync(new() { MaxDepth = 1 }, default);
-        Assert.Contains(depth.Findings, f => f.Code == "depth-budget");
+        Assert.Contains(depth.Findings, f => f.RuleId == "limit.depth-budget");
         var bytes = await inspector.InspectAsync(new() { MaxHeaderBytes = 32 }, default);
         Assert.Equal("header-byte-budget", bytes.Summary.StopReason);
         Assert.Equal(32, bytes.Summary.HeaderBytesRead);
@@ -127,7 +127,7 @@ public sealed class StructureInspectorTests
         var result = await inspector.InspectAsync(new(), default);
         Assert.Equal("finding-budget", result.Summary.StopReason);
         Assert.Equal(1000, result.Findings.Count);
-        Assert.Equal("finding-budget", result.Findings[^1].Code);
+        Assert.Equal("limit.finding-budget", result.Findings[^1].RuleId);
         Assert.True(result.Boxes.Count < damaged.Length);
     }
 

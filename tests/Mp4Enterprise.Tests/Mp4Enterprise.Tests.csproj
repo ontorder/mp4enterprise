@@ -19,6 +19,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\Fixtures\**" Link="Fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="..\Shared\TestFiles.cs" Link="TestFiles.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Mp4Enterprise.Engine\Mp4Enterprise.Engine.csproj" />
     <ProjectReference Include="..\..\src\Mp4Enterprise.Hosting\Mp4Enterprise.Hosting.csproj" />
   </ItemGroup>

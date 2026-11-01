@@ -8,6 +8,7 @@
     <Project Path="src/Mp4Enterprise.Worker/Mp4Enterprise.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Mp4Enterprise.Engine.Tests/Mp4Enterprise.Engine.Tests.csproj" />
     <Project Path="tests/Mp4Enterprise.Tests/Mp4Enterprise.Tests.csproj" />
   </Folder>
 </Solution>

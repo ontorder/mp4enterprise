@@ -51,7 +51,8 @@ internal sealed class InspectionSession : IAsyncDisposable
             var snapshot = await inspector.InspectAsync(request.Limits, cancellation.Token);
             await log.WriteAsync("media", "info", "format-observed", snapshot.Summary.FormatEvidence);
             foreach (var finding in snapshot.Findings)
-                await log.WriteAsync("media", finding.Severity, finding.Code, $"Offset {finding.Offset}: {finding.Message}");
+                await log.WriteAsync("media", finding.Severity.ToString().ToLowerInvariant(), finding.RuleId,
+                    finding.Offset is { } at ? $"Offset {at}: {finding.Message}" : finding.Message);
             await log.WriteAsync("media", "info", "inspection-finished",
                 $"{snapshot.Summary.State}: {snapshot.Summary.StopReason}; {snapshot.Summary.BoxCount} headers.");
             return new JobResult(1, request.JobId, snapshot.Summary.State.ToString().ToLowerInvariant(), snapshot, null);

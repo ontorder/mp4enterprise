@@ -1,7 +1,12 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\Mp4Enterprise.Core\Mp4Enterprise.Core.csproj" />
+    <ProjectReference Include="..\..\src\Mp4Enterprise.Core\Mp4Enterprise.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Mp4Enterprise.Engine.Tests" />
+    <InternalsVisibleTo Include="Mp4Enterprise.Tests" />
   </ItemGroup>
 
   <PropertyGroup>

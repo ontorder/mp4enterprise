@@ -1,0 +1,109 @@
+using Mp4Enterprise.Engine.Common;
+
+namespace Mp4Enterprise.Engine.Formats.IsoBmff;
+
+/// <summary>
+/// Chunked, preallocation-free column store for one track's samples (about 35 bytes per sample): blocks of
+/// 8192 entries are allocated on demand, never moved, and charged to the analysis budget, so a hostile sample
+/// count cannot exhaust memory and appending never copies existing data.
+/// Built once by the index stage through <see cref="TryAppend"/>/<see cref="AddChunk"/>, then treated as immutable.
+/// </summary>
+internal sealed class TrackIndex : ITrackIndex
+{
+    public const int BlockShift = 13;
+    public const int BlockSize = 1 << BlockShift;
+    private const int BlockMask = BlockSize - 1;
+    private const int ChunkBlockShift = 12;
+    private const int ChunkBlockSize = 1 << ChunkBlockShift;
+    private const int ChunkBlockMask = ChunkBlockSize - 1;
+    /// <summary>Bytes held by one block of sample columns.</summary>
+    public const long SampleBlockBytes = BlockSize * (8L + 4 + 8 + 4 + 4 + 1 + 4 + 2);
+    public const long ChunkBlockBytes = ChunkBlockSize * 24L;
+
+    private readonly AnalysisBudget? budget;
+    private readonly List<long[]> offsets = [];
+    private readonly List<uint[]> sizes = [];
+    private readonly List<long[]> dts = [];
+    private readonly List<int[]> compositionOffsets = [];
+    private readonly List<uint[]> durations = [];
+    private readonly List<byte[]> flags = [];
+    private readonly List<int[]> chunkOf = [];
+    private readonly List<ushort[]> descriptions = [];
+    private readonly List<ChunkInfo[]> chunks = [];
+
+    public TrackIndex(uint timeScale, long declaredCount, AnalysisBudget? budget = null)
+    {
+        TimeScale = timeScale;
+        DeclaredCount = declaredCount;
+        this.budget = budget;
+    }
+
+    public int Count { get; private set; }
+    public long DeclaredCount { get; }
+    public uint TimeScale { get; }
+    public int ChunkCount { get; private set; }
+
+    /// <summary>Appends the next sample; false means the state budget refused another block and the caller must stop and report partial coverage.</summary>
+    public bool TryAppend(long offset, uint size, long decodeTime, int compositionOffset, uint duration, bool sync, int chunk, ushort descriptionIndex)
+    {
+        if ((Count & BlockMask) == 0)
+        {
+            if (budget is not null && !budget.TryReserveState(SampleBlockBytes)) return false;
+            offsets.Add(new long[BlockSize]);
+            sizes.Add(new uint[BlockSize]);
+            dts.Add(new long[BlockSize]);
+            compositionOffsets.Add(new int[BlockSize]);
+            durations.Add(new uint[BlockSize]);
+            flags.Add(new byte[BlockSize]);
+            chunkOf.Add(new int[BlockSize]);
+            descriptions.Add(new ushort[BlockSize]);
+        }
+        var block = Count >> BlockShift;
+        var slot = Count & BlockMask;
+        offsets[block][slot] = offset;
+        sizes[block][slot] = size;
+        dts[block][slot] = decodeTime;
+        compositionOffsets[block][slot] = compositionOffset;
+        durations[block][slot] = duration;
+        flags[block][slot] = sync ? (byte)1 : (byte)0;
+        chunkOf[block][slot] = chunk;
+        descriptions[block][slot] = descriptionIndex;
+        Count++;
+        return true;
+    }
+
+    public bool AddChunk(long offset, int firstSample, int sampleCount, ushort descriptionIndex)
+    {
+        if ((ChunkCount & ChunkBlockMask) == 0)
+        {
+            if (budget is not null && !budget.TryReserveState(ChunkBlockBytes)) return false;
+            chunks.Add(new ChunkInfo[ChunkBlockSize]);
+        }
+        chunks[ChunkCount >> ChunkBlockShift][ChunkCount & ChunkBlockMask] = new ChunkInfo(offset, firstSample, sampleCount, descriptionIndex);
+        ChunkCount++;
+        return true;
+    }
+
+    public long Offset(int sample) => offsets[sample >> BlockShift][sample & BlockMask];
+    public uint Size(int sample) => sizes[sample >> BlockShift][sample & BlockMask];
+    public long Dts(int sample) => dts[sample >> BlockShift][sample & BlockMask];
+    public int CompositionOffset(int sample) => compositionOffsets[sample >> BlockShift][sample & BlockMask];
+    public uint Duration(int sample) => durations[sample >> BlockShift][sample & BlockMask];
+    public bool IsSync(int sample) => (flags[sample >> BlockShift][sample & BlockMask] & 1) != 0;
+    public int ChunkOf(int sample) => chunkOf[sample >> BlockShift][sample & BlockMask];
+    public ushort DescriptionIndex(int sample) => descriptions[sample >> BlockShift][sample & BlockMask];
+    public ChunkInfo Chunk(int chunk) => chunks[chunk >> ChunkBlockShift][chunk & ChunkBlockMask];
+    public long Cts(int sample) => Dts(sample) + CompositionOffset(sample);
+
+    public int FindByDts(long time)
+    {
+        int low = 0, high = Count - 1, found = -1;
+        while (low <= high)
+        {
+            var mid = (int)(((long)low + high) >> 1);
+            if (Dts(mid) <= time) { found = mid; low = mid + 1; }
+            else high = mid - 1;
+        }
+        return found;
+    }
+}

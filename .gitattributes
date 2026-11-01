@@ -1,0 +1,5 @@
+# Test fixtures are byte-exact evidence: never normalize line endings or treat them as text.
+tests/Fixtures/** -text
+*.mp4 binary
+*.mov binary
+*.m4a binary

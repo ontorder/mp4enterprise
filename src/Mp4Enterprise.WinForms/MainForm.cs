@@ -144,7 +144,7 @@ internal sealed class MainForm : Form
                 if (summary is null) throw new IOException(response.Error ?? "Worker produced no inspection result.");
                 status.Text = $"{summary.State}: {summary.StopReason} | {summary.BoxCount:N0} headers | {summary.FileSize:N0} bytes";
                 findings.Text = summary.Scope + Environment.NewLine + summary.FormatEvidence + Environment.NewLine +
-                    string.Join(Environment.NewLine, (response.Findings ?? []).Select(f => $"{f.Code} @ {f.Offset}: {f.Message}"));
+                    string.Join(Environment.NewLine, (response.Findings ?? []).Select(f => $"{f.RuleId} @ {f.Offset}: {f.Message}"));
                 boxes.VirtualListSize = summary.BoxCount;
                 export.Enabled = true;
                 if (summary.BoxCount > 0) await LoadPageAsync(0, generation);
