@@ -66,7 +66,7 @@ internal static class TimeRules
 
     public static readonly RuleInfo DurationTkhdVsEdits = new("time.duration-tkhd-vs-edits", Severity.Warning, FindingBasis.Spec,
         "Track duration disagrees with its edits",
-        "The duration in the track header (tkhd, in movie timescale ticks) has to equal the sum of the track's edit durations, or the sample durations converted to the movie timescale when there is no edit list. Players use different ones of these numbers, so the length of the track differs between tools.",
+        "The duration in the track header (tkhd, in movie timescale ticks) has to equal the sum of the track's edit durations, or the sample durations converted to the movie timescale when there is no edit list. Players use different ones of these numbers, so the length of the track differs between tools. A difference of a tenth of a second or less is reported as information only: muxers disagree about whether the delay at the start of a track belongs to its duration (FFmpeg's timecode track is off by one frame this way), and a difference that small cannot be seen or heard.",
         "Compare the tkhd duration with the edit list and with the media duration shown for the track.")
     { Source = new("ISO/IEC 14496-12", "Track Header Box (duration)"), MinSeverity = Severity.Info };
 

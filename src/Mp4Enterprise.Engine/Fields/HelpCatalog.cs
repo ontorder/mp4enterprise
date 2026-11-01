@@ -16,8 +16,6 @@ internal sealed class HelpCatalog
             if (!byId.TryAdd(entry.Id, entry)) throw new ArgumentException($"Help id '{entry.Id}' is declared twice.", nameof(entries));
     }
 
-    public static HelpCatalog Default { get; } = new([.. Formats.IsoBmff.Movie.MovieHelp.All]);
-
     public int Count => byId.Count;
     public IEnumerable<HelpEntry> All => byId.Values;
 
@@ -28,7 +26,8 @@ internal sealed class HelpCatalog
     /// <summary>
     /// The explanation for a field row. The exact path wins; otherwise the nearest enclosing structure is used (so the nine
     /// elements of a matrix share one entry); otherwise the field name without its box prefix (<c>version</c>, <c>flags</c>),
-    /// which many boxes share.
+    /// which many boxes share; as a last resort the explanation of the box the path starts in, which is what the row of a
+    /// group (the header of a table, one entry of it) shows.
     /// </summary>
     public HelpEntry? Resolve(string? path)
     {
@@ -39,6 +38,6 @@ internal sealed class HelpCatalog
             if (byId.TryGetValue(string.Join('.', segments, 0, keep), out var outer)) return outer;
         for (var drop = 1; drop < segments.Length; drop++)
             if (byId.TryGetValue(string.Join('.', segments, drop, segments.Length - drop), out var generic)) return generic;
-        return null;
+        return ForBox(segments[0]);
     }
 }

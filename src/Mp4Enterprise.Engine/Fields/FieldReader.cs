@@ -120,6 +120,14 @@ internal ref struct FieldReader
         return value;
     }
 
+    public double F64(string id, string name, string? meaning = null)
+    {
+        if (!Take(8)) return 0;
+        var value = BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(data[(position - 8)..]));
+        recorder?.Field(id, name, Fmt.Num(value, "0.######"), meaning, baseOffset + position - 8, 8);
+        return value;
+    }
+
     /// <summary>Reads a four-character code, shown as text when printable.</summary>
     public uint FourCc(string id, string name, string? meaning = null)
     {
@@ -161,6 +169,22 @@ internal ref struct FieldReader
         var text = Encoding.UTF8.GetString(data.Slice(position - count, count));
         recorder?.Field(id, name, text, meaning, baseOffset + position - count, count);
         return text;
+    }
+
+    /// <summary>
+    /// Reads a fixed-size field that holds a counted string: one length byte, that many characters, zero padding (the
+    /// compressor name of a visual sample entry). The whole field is consumed; the recorded value is the text.
+    /// </summary>
+    public string CountedText(int fieldLength, string id, string name, string? meaning = null)
+    {
+        if (fieldLength < 1 || !Take(fieldLength)) return "";
+        var field = data.Slice(position - fieldLength, fieldLength);
+        var text = field.Slice(1, Math.Min(field[0], fieldLength - 1));
+        var end = text.IndexOf((byte)0);
+        if (end >= 0) text = text[..end];
+        var value = Encoding.UTF8.GetString(text);
+        recorder?.Field(id, name, value.Length == 0 ? "(empty)" : value, meaning, baseOffset + position - fieldLength, fieldLength);
+        return value;
     }
 
     /// <summary>Reads UTF-8 text up to a null terminator or the end of the data (the terminator is consumed when present).</summary>

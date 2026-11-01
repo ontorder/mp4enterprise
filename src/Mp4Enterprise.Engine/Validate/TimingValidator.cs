@@ -22,6 +22,8 @@ internal static class TimingValidator
     private const double StartInfoSeconds = 0.1;
     private const double StartWarningSeconds = 1.0;
     private const long ToleranceTicks = 2;
+    // Muxers disagree about whether the delay at the start of a track belongs to its duration, by about a frame.
+    private const uint RoundingDivisor = 10;
     private static readonly UInt128 TwoPow32 = (UInt128)1 << 32;
 
     public static IReadOnlyList<CoverageEntry> Run(ValidationContext context, FindingSink sink)
@@ -286,9 +288,11 @@ internal static class TimingValidator
         var declared = (UInt128)header.Duration;
         var difference = declared > expected ? declared - expected : expected - declared;
         if (difference <= tolerance) return;
+        // A tenth of a second or less changes nothing that can be seen or heard, and real muxers produce it.
+        var severity = difference <= movieScale / RoundingDivisor ? Severity.Info : Severity.Warning;
         sink.Report(TimeRules.DurationTkhdVsEdits, EntityKey.Box(header.BoxIndex),
             $"The track duration in tkhd of the {track.Name} is {Fmt.Dec(header.Duration)} ticks ({Fmt.Seconds128(declared, movieScale)}), but {basis} {Fmt.Dec128(expected)} ticks ({Fmt.Seconds128(expected, movieScale)}) in the movie timescale.{OverflowHint(expected, difference)}",
-            at, fieldPath: "tkhd.duration", evidence: [new("tkhd-duration", Fmt.Dec(header.Duration)), new("expected", Fmt.Dec128(expected))]);
+            at, severity, "tkhd.duration", [new("tkhd-duration", Fmt.Dec(header.Duration)), new("expected", Fmt.Dec128(expected))]);
     }
 
     /// <summary>A duration that lost a multiple of 2^32 was most likely a 64-bit value written into a 32-bit field.</summary>

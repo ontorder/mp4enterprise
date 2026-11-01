@@ -41,6 +41,15 @@ internal sealed class MediaSnapshot
     private IReadOnlyList<Finding>? listed;
 
     public TrackModel? TrackAt(int ordinal) => ordinal >= 1 && ordinal <= Movie.Tracks.Count ? Movie.Tracks[ordinal - 1] : null;
+
+    /// <summary>The track whose <c>trak</c> box is this box or one of its ancestors, or null for boxes outside every track.</summary>
+    public TrackModel? TrackContaining(int box)
+    {
+        for (var node = box; node >= 0 && node < Tree.Count; node = Tree.ParentOf(node))
+            foreach (var track in Movie.Tracks)
+                if (track.TrakBoxIndex == node) return track;
+        return null;
+    }
     public TrackStatistics? StatisticsOf(int ordinal) => ordinal >= 1 && ordinal <= Statistics.Count ? Statistics[ordinal - 1] : null;
     public ITrackIndex? IndexOf(int ordinal) => Index.ForTrack(ordinal)?.Index;
     public ITrackAnalysis? AnalysisOf(int ordinal) => ordinal >= 1 && ordinal <= Bitstreams.Count ? Bitstreams[ordinal - 1].Analysis : null;

@@ -1,0 +1,1816 @@
+{
+  "schema": 1,
+  "generator": "tools\\New-Fixtures.ps1",
+  "note": "Generated file: do not edit. Hashes cover every file listed; segment oracles are read from <init>+<segment> concatenated (positionBase = init length).",
+  "tools": {
+    "ffmpeg": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+    "ffprobe": "ffprobe version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers",
+    "x264": "x264 - core 165 r3223 0480cb0 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=1 ref=3 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=7 psy=1 psy_rd=1.00:0.00 mixed_ref=1 me_range=16 chroma_me=1 trellis=1 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=-2 threads=2 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=2 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=2 keyint=25 keyint_min=2 scenecut=40 intra_refresh=0 rc_lookahead=25 rc=crf mbtree=1 crf=34.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00",
+    "x264Hdr10": "x264 - core 165 r3223 0480cb0 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=1 ref=3 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=7 psy=1 psy_rd=1.00:0.00 mixed_ref=1 me_range=16 chroma_me=1 trellis=1 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=-2 threads=2 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=2 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=2 keyint=25 keyint_min=2 scenecut=40 intra_refresh=0 rc_lookahead=25 rc=crf mbtree=1 crf=34.0 qcomp=0.60 qpmin=0 qpmax=81 qpstep=4 mastering-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1) cll=1000,400 ip_ratio=1.40 aq=1:1.00",
+    "dotnet": "10.0.403",
+    "mp4FixtureTool": "tools\\Mp4FixtureTool (built from this checkout)"
+  },
+  "oracles": {
+    "packets": "ffprobe -v warning -show_entries packet=stream_index,pts,dts,duration,size,pos,flags -of csv=p=0 <file>",
+    "frames": "ffprobe -v warning -show_entries frame=stream_index,pict_type,pts,pkt_dts,pkt_size,coded_picture_number,display_picture_number,key_frame,interlaced_frame,top_field_first,color_range,color_space,color_transfer,color_primaries -of csv=p=0 <file>",
+    "streams": "ffprobe -v warning -show_streams -show_format -of json <file>",
+    "rawPackets": "ffprobe -v warning -ignore_editlist 1 -show_entries packet=stream_index,pts,dts,duration,size,pos,flags -of csv=p=0 <file>"
+  },
+  "fixtures": [
+    {
+      "name": "avc_aac_bframes.mp4",
+      "role": "High profile with 2 B-frames plus mono AAC-LC; moov after mdat (FFmpeg default layout)",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_bframes.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 avc_aac_bframes.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_bframes.mp4",
+          "kind": "fixture",
+          "bytes": 21043,
+          "sha256": "916f81de8a48a14689c2bf7d1c058ab695ede483b3dd85630306b139de369986"
+        },
+        {
+          "name": "avc_aac_bframes.packets.csv",
+          "kind": "packets",
+          "bytes": 5270,
+          "sha256": "8e4ea628e7731ec423bfdf59b48c49e00be059264cb386ea08fe280dd754d21d"
+        },
+        {
+          "name": "avc_aac_bframes.frames.csv",
+          "kind": "frames",
+          "bytes": 5530,
+          "sha256": "7f5e9a0cc6c85a44d12c7bb57e2bad1ae60cc255e1fa55c8f767b0cb704cc9d9"
+        },
+        {
+          "name": "avc_aac_bframes.streams.json",
+          "kind": "streams",
+          "bytes": 4463,
+          "sha256": "8a190eedb5a8b27b068c0b069b48cc8ca4e5a49f8d39ab71eda9981c89c3f3b2"
+        },
+        {
+          "name": "avc_aac_bframes.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5278,
+          "sha256": "2b26daffe539e1b9da8566f4489f9c3483d7a8d3fd753854afa81c61369fb050"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_faststart.mp4",
+      "role": "Same content as avc_aac_bframes.mp4 with moov before mdat (-movflags +faststart)",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_faststart.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -movflags +faststart avc_aac_faststart.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "moov",
+          "free",
+          "mdat"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_faststart.mp4",
+          "kind": "fixture",
+          "bytes": 21043,
+          "sha256": "dd893335a47639db0f084625ed4b7d3df047551974c460ff650e8656f92c8f22"
+        },
+        {
+          "name": "avc_aac_faststart.packets.csv",
+          "kind": "packets",
+          "bytes": 5296,
+          "sha256": "bab4a1d12f7e11c922b73859aebb4abff33a010f245118a20a96e396306f085e"
+        },
+        {
+          "name": "avc_aac_faststart.frames.csv",
+          "kind": "frames",
+          "bytes": 5530,
+          "sha256": "7f5e9a0cc6c85a44d12c7bb57e2bad1ae60cc255e1fa55c8f767b0cb704cc9d9"
+        },
+        {
+          "name": "avc_aac_faststart.streams.json",
+          "kind": "streams",
+          "bytes": 4465,
+          "sha256": "201423af460b4f2ac41d4aabd8d57ea361126a3488fb250d5c5b065cebf07f3b"
+        },
+        {
+          "name": "avc_aac_faststart.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5304,
+          "sha256": "4ea88d029a3a3d5ba9623c8b98b90ccb9e0e281a6e5bdce15feebb2a54182ae2"
+        }
+      ]
+    },
+    {
+      "name": "avc_baseline_poc2.mp4",
+      "role": "Baseline profile, no B-frames, video only",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_baseline_poc2.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v baseline -bf 0 -pix_fmt yuv420p avc_baseline_poc2.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_baseline_poc2.mp4",
+          "kind": "fixture",
+          "bytes": 12185,
+          "sha256": "9a0769416fa651aa7ea20212afca0a558794d279c9ee9c341606f52f1e20661e"
+        },
+        {
+          "name": "avc_baseline_poc2.packets.csv",
+          "kind": "packets",
+          "bytes": 1872,
+          "sha256": "88c182531906c7aeb953057b0dbd52e0ee7dd17bd84a57d7a569a852a83495c1"
+        },
+        {
+          "name": "avc_baseline_poc2.frames.csv",
+          "kind": "frames",
+          "bytes": 3486,
+          "sha256": "2044239d386e8f5edf68ebc7a2d44dd5ed13893b99cbf0a89fd616c0b4297d59"
+        },
+        {
+          "name": "avc_baseline_poc2.streams.json",
+          "kind": "streams",
+          "bytes": 2742,
+          "sha256": "9abb9f223bcadfac73d7d5e8a73ff27d9e21b9f7602b39fcc2320ce7ed9c1094"
+        },
+        {
+          "name": "avc_baseline_poc2.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1872,
+          "sha256": "88c182531906c7aeb953057b0dbd52e0ee7dd17bd84a57d7a569a852a83495c1"
+        }
+      ]
+    },
+    {
+      "name": "avc_pyramid_multislice.mp4",
+      "role": "High profile, B-pyramid with 4 reference frames and 3 slices per picture, video only",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_pyramid_multislice.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -pix_fmt yuv420p -x264-params bframes=3:b-pyramid=normal:ref=4:slices=3 avc_pyramid_multislice.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_pyramid_multislice.mp4",
+          "kind": "fixture",
+          "bytes": 13705,
+          "sha256": "e6721d6f4af94e953215881f65b0bb83cf70b9324f742488dd989817921b918f"
+        },
+        {
+          "name": "avc_pyramid_multislice.packets.csv",
+          "kind": "packets",
+          "bytes": 1861,
+          "sha256": "5875fc655911aa93c2df69e3ef03cce19037945d0523acedc7ef5f19490c1363"
+        },
+        {
+          "name": "avc_pyramid_multislice.frames.csv",
+          "kind": "frames",
+          "bytes": 3472,
+          "sha256": "f54110743524a5347087d82922c1c1a8a0def104df5392326f86d412123c0f40"
+        },
+        {
+          "name": "avc_pyramid_multislice.streams.json",
+          "kind": "streams",
+          "bytes": 2731,
+          "sha256": "ecb3652b28f162fa6d2f7cddf0f980039a4b3d3b4d3c21b96f65f65dd26af460"
+        },
+        {
+          "name": "avc_pyramid_multislice.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1868,
+          "sha256": "36e770ff738f246a596d9913f2a6268f77fed282aaf7897e2d2eda53953216c9"
+        }
+      ]
+    },
+    {
+      "name": "avc_open_gop.mp4",
+      "role": "High profile, open GOP (keyint 12) with B-frames, video only",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_open_gop.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -x264-params open-gop=1:keyint=12:min-keyint=12 avc_open_gop.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_open_gop.mp4",
+          "kind": "fixture",
+          "bytes": 13692,
+          "sha256": "c40b88c1d4ea7656f70c8e225fbb535455e48c0be00b3afcd8279d2d1a5ecd0b"
+        },
+        {
+          "name": "avc_open_gop.packets.csv",
+          "kind": "packets",
+          "bytes": 1857,
+          "sha256": "dbb4ed097f4280a8850dac6d272d45ae7736f99d2f6aec6383089ac368c3d4e6"
+        },
+        {
+          "name": "avc_open_gop.frames.csv",
+          "kind": "frames",
+          "bytes": 3466,
+          "sha256": "d2b049d7e35b37a603512ba62c2bc2e318569e4595b69537b49ae1485c04da97"
+        },
+        {
+          "name": "avc_open_gop.streams.json",
+          "kind": "streams",
+          "bytes": 2721,
+          "sha256": "c53227e958f4fb2939931e9036cbbe3649f461356dd12ae223165e6c370bcd0e"
+        },
+        {
+          "name": "avc_open_gop.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1864,
+          "sha256": "0452794893dfe7006c3d8263fc644a38e4b96bd2a88ae6bae28c6aeb73c4e36b"
+        }
+      ]
+    },
+    {
+      "name": "avc_cavlc_main.mp4",
+      "role": "Main profile with CAVLC (-coder 0) and B-frames, video only",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_cavlc_main.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v main -coder 0 -bf 2 -pix_fmt yuv420p avc_cavlc_main.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_cavlc_main.mp4",
+          "kind": "fixture",
+          "bytes": 12440,
+          "sha256": "0a1d65761d858fcb5bf28d69d64e1e3549a1b0a39f9df867ff2b88ace4022ff6"
+        },
+        {
+          "name": "avc_cavlc_main.packets.csv",
+          "kind": "packets",
+          "bytes": 1854,
+          "sha256": "fa87a0d25d8859c6282912756adba32f569886582c09e71a2b87cac3d86c914d"
+        },
+        {
+          "name": "avc_cavlc_main.frames.csv",
+          "kind": "frames",
+          "bytes": 3465,
+          "sha256": "951d54f8f66bf2f6e514a84dff899ebf503daf2c04cc59e911b8eff265fc9144"
+        },
+        {
+          "name": "avc_cavlc_main.streams.json",
+          "kind": "streams",
+          "bytes": 2723,
+          "sha256": "b2e0e80e78829e7f8c9734042a204db16e1149f3de7dacd043b136600d9efe61"
+        },
+        {
+          "name": "avc_cavlc_main.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1861,
+          "sha256": "7f516873ee4f55bfd95f90b261fdca726525708cbb2ed5a9d57fe057bd017acc"
+        }
+      ]
+    },
+    {
+      "name": "avc_interlaced_mbaff.mp4",
+      "role": "High profile with interlaced coding flags (ilme+ildct, top field first), video only",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_interlaced_mbaff.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -flags +ilme+ildct -x264-params tff=1 avc_interlaced_mbaff.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_interlaced_mbaff.mp4",
+          "kind": "fixture",
+          "bytes": 12521,
+          "sha256": "bb4b7739812ed2d840b64a0f9935354de8d92d69a2048c40ed09843b9cd7bcd7"
+        },
+        {
+          "name": "avc_interlaced_mbaff.packets.csv",
+          "kind": "packets",
+          "bytes": 1855,
+          "sha256": "172494b26c3f199736840b29841e5b8beb8ecca4754e9038eb78c43c436e0ded"
+        },
+        {
+          "name": "avc_interlaced_mbaff.frames.csv",
+          "kind": "frames",
+          "bytes": 3466,
+          "sha256": "79fae89517036469592dc671dcc12e1832ec8e1edf7514cf40efc831e42ca370"
+        },
+        {
+          "name": "avc_interlaced_mbaff.streams.json",
+          "kind": "streams",
+          "bytes": 2720,
+          "sha256": "8329b224081466e1fec7c50a22f8f23a672a46006ba8716bd85a0b90db1eae98"
+        },
+        {
+          "name": "avc_interlaced_mbaff.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1862,
+          "sha256": "20adcfefd7c3c8339e976f6caf47217cfe8ef45c87a9933f4ba3c802ad6d0d97"
+        }
+      ]
+    },
+    {
+      "name": "avc_10bit_hdr10.mp4",
+      "role": "High 10 (yuv420p10le) with complete HDR10 signalling: VUI bt2020/PQ limited range, SEI 137 and 144 in the first access unit, container colr (nclx) + mdcv + clli",
+      "origin": "real-encoder",
+      "synthetic": "Mastering display and content light values are chosen, not measured; the bitstream is a second-generation x264 encode (x264 -> H.264 decoder side data -> x264)",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_10bit_hdr10.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high10 -bf 2 -pix_fmt yuv420p10le -x264-params \"colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:mastering-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):cll=1000,400\" -f h264 tmp_hdr_pass1.h264",
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -i tmp_hdr_pass1.h264 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high10 -bf 2 -pix_fmt yuv420p10le avc_10bit_hdr10.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_10bit_hdr10.mp4",
+          "kind": "fixture",
+          "bytes": 11310,
+          "sha256": "b4a063561836a45d7036ff1825a44248ab4d3894d928c14f84278400f92680ec"
+        },
+        {
+          "name": "avc_10bit_hdr10.packets.csv",
+          "kind": "packets",
+          "bytes": 1842,
+          "sha256": "250374346993f97df3f070cee4e2f430017c991b1c63a3b7708c16743759c113"
+        },
+        {
+          "name": "avc_10bit_hdr10.frames.csv",
+          "kind": "frames",
+          "bytes": 3341,
+          "sha256": "8ef26881bd3785fa13b5236477b6c440e10312d2b11d8a254531869970402a11"
+        },
+        {
+          "name": "avc_10bit_hdr10.streams.json",
+          "kind": "streams",
+          "bytes": 3724,
+          "sha256": "288c855e789959835c81b9b5baf2d663e8a499f2d533cc8b85028cc9485bdf15"
+        },
+        {
+          "name": "avc_10bit_hdr10.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1849,
+          "sha256": "49444bf671b310c9aea75fe1fdc8b65d41680c5fc8a023bad018c6042f4ae773"
+        }
+      ]
+    },
+    {
+      "name": "avc_fragmented.mp4",
+      "role": "Fragmented MP4 (empty_moov + frag_keyframe + default_base_moof), video and audio",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "fragmented",
+      "decodes": true,
+      "oracleSource": [
+        "avc_fragmented.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -movflags frag_keyframe+empty_moov+default_base_moof avc_fragmented.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "moov",
+          "moof",
+          "mdat",
+          "moof",
+          "mdat",
+          "moof",
+          "mdat",
+          "mfra"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_fragmented.mp4",
+          "kind": "fixture",
+          "bytes": 20875,
+          "sha256": "137554a18bc7b714cc31fd92eb0db1155ac00735ff10a6839806e18ba300268a"
+        },
+        {
+          "name": "avc_fragmented.packets.csv",
+          "kind": "packets",
+          "bytes": 5307,
+          "sha256": "c22d12520b14ce5f9d212bda2f4237a5293bccab8cdaf44dc7a8eb1a30713ee5"
+        },
+        {
+          "name": "avc_fragmented.frames.csv",
+          "kind": "frames",
+          "bytes": 5573,
+          "sha256": "163133552315f8b3d1585a6bb8fe73a3dbe647db3dd1acd455f55c7c7fc7961e"
+        },
+        {
+          "name": "avc_fragmented.streams.json",
+          "kind": "streams",
+          "bytes": 4393,
+          "sha256": "b4b98c631d132319f8d12db9a5bef58c5d238bf53b315487b61db01fb64b71ac"
+        },
+        {
+          "name": "avc_fragmented.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5307,
+          "sha256": "c22d12520b14ce5f9d212bda2f4237a5293bccab8cdaf44dc7a8eb1a30713ee5"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_quicktime.mov",
+      "role": "QuickTime flavour from the mov muxer (qt brand, QuickTime sound description), video and audio",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_quicktime.mov"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 avc_aac_quicktime.mov"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "wide",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_quicktime.mov",
+          "kind": "fixture",
+          "bytes": 21094,
+          "sha256": "c2ad55de5fd982ac400b7d875290936ce57365f8a2b3766fa11d1def95a87445"
+        },
+        {
+          "name": "avc_aac_quicktime.packets.csv",
+          "kind": "packets",
+          "bytes": 5270,
+          "sha256": "dd2fd02ab842cdb6506c4e56bde6f9d06168aa2fca80142b47d277e0b98509aa"
+        },
+        {
+          "name": "avc_aac_quicktime.frames.csv",
+          "kind": "frames",
+          "bytes": 5530,
+          "sha256": "7f5e9a0cc6c85a44d12c7bb57e2bad1ae60cc255e1fa55c8f767b0cb704cc9d9"
+        },
+        {
+          "name": "avc_aac_quicktime.streams.json",
+          "kind": "streams",
+          "bytes": 4465,
+          "sha256": "1ef4a0e609fa50ade650ccd3a4993f5784c6f37007b014aea4c09ca273fa50c6"
+        },
+        {
+          "name": "avc_aac_quicktime.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5278,
+          "sha256": "dda1283ace99dcc9bc82def085eed57d1e33541b5b0819ad90d432cf74aaef11"
+        }
+      ]
+    },
+    {
+      "name": "avc_vfr_gaps.mp4",
+      "role": "Variable frame rate with timestamp gaps (select filter, -fps_mode vfr), video only",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_vfr_gaps.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -vf \"select='not(mod(n,7))+not(mod(n,11))'\" -fps_mode vfr avc_vfr_gaps.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 14,
+            "rawPackets": 14,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_vfr_gaps.mp4",
+          "kind": "fixture",
+          "bytes": 6658,
+          "sha256": "b8f5263766a490aa6fffef785c16ec19e34a32a8bfd0fe28f618a22bd04fa575"
+        },
+        {
+          "name": "avc_vfr_gaps.packets.csv",
+          "kind": "packets",
+          "bytes": 445,
+          "sha256": "11f0ed5191b92e44bd94c71b31cbe1a9ba33e8431b4b0e6b25be7d79900534d8"
+        },
+        {
+          "name": "avc_vfr_gaps.frames.csv",
+          "kind": "frames",
+          "bytes": 810,
+          "sha256": "4a825975b655efaf8f2c0cb5a7c29ec9c1cca2b158d95e35662bf13606f6a9bb"
+        },
+        {
+          "name": "avc_vfr_gaps.streams.json",
+          "kind": "streams",
+          "bytes": 2722,
+          "sha256": "0e2ed752eb9ec956b61a2d97e23ddfc7bd9410e7f31167df821cfa44dbb05554"
+        },
+        {
+          "name": "avc_vfr_gaps.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 450,
+          "sha256": "87b046de683c54e6c917dd44fc9f1d77634dd98e6852da89195bd7880e1a2c61"
+        }
+      ]
+    },
+    {
+      "name": "aac_only.m4a",
+      "role": "Audio-only mono AAC-LC",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "aac_only.m4a"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:a aac -b:a 24k -ac 1 aac_only.m4a"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "aac_only.m4a",
+          "kind": "fixture",
+          "bytes": 8433,
+          "sha256": "d38823e0310d9edbb8b09ec8945df3ab6747ac0e9b7e82e3fa42d42175018a05"
+        },
+        {
+          "name": "aac_only.packets.csv",
+          "kind": "packets",
+          "bytes": 3333,
+          "sha256": "c088f631a6af9cfa200a1674a69a82895e6d34b4026efdad085875ba4b374a8d"
+        },
+        {
+          "name": "aac_only.frames.csv",
+          "kind": "frames",
+          "bytes": 2067,
+          "sha256": "3a923140e86ce75f46092b7950fc838ce34f6e9fbe7573f16ccefcaee9722d91"
+        },
+        {
+          "name": "aac_only.streams.json",
+          "kind": "streams",
+          "bytes": 2362,
+          "sha256": "f8980e6d791a3a64fb086e0baa8f2315bc0dc6b0858f7b3aafb80b3d10812c30"
+        },
+        {
+          "name": "aac_only.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 3334,
+          "sha256": "41f416d5b182a926c93c4de752adaa35f7522fb325450ead49614a1cef3daa31"
+        }
+      ]
+    },
+    {
+      "name": "avc_negative_cts.mp4",
+      "role": "B-frames with -movflags +negative_cts_offsets: ctts version 1 with negative composition offsets; no cslg (FFmpeg never writes one)",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_negative_cts.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -movflags +negative_cts_offsets avc_negative_cts.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_negative_cts.mp4",
+          "kind": "fixture",
+          "bytes": 21047,
+          "sha256": "c40ac014f9f1107b8a7dcb8cc53e337f7b15ec266271fdd91c7ec12647859312"
+        },
+        {
+          "name": "avc_negative_cts.packets.csv",
+          "kind": "packets",
+          "bytes": 5270,
+          "sha256": "75be48f84152bc263cc338fb1f18af889c401db7975dbf60bc2f848400be1094"
+        },
+        {
+          "name": "avc_negative_cts.frames.csv",
+          "kind": "frames",
+          "bytes": 5534,
+          "sha256": "a3ea609fcbb89ddcc6155d26645ced425f812d7baebfdf3181707dfd24b9d1c8"
+        },
+        {
+          "name": "avc_negative_cts.streams.json",
+          "kind": "streams",
+          "bytes": 4468,
+          "sha256": "26363856db0d931a092ba5feea6829283c8af4c2de18b8fc6e61bc52aa2f52ee"
+        },
+        {
+          "name": "avc_negative_cts.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5271,
+          "sha256": "3124b4ee43d7d752b2eeeef992c1591e371720ee9ad8241a65a71aed6dbb8f72"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_noeditlist.mp4",
+      "role": "-use_editlist 0: no edts box; the first audio sample is stretched to cover the encoder delay and the video ctts starts at the B-frame delay",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_noeditlist.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -use_editlist 0 avc_aac_noeditlist.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_noeditlist.mp4",
+          "kind": "fixture",
+          "bytes": 20979,
+          "sha256": "9ffe7d87981375ea21e3e3d8863a3c4c03ce3f1617e5a1686f095a5c527222b9"
+        },
+        {
+          "name": "avc_aac_noeditlist.packets.csv",
+          "kind": "packets",
+          "bytes": 5286,
+          "sha256": "f590e0a0a7bdb7bdb92292739f899d298837985e3b04f17e93524e9294587333"
+        },
+        {
+          "name": "avc_aac_noeditlist.frames.csv",
+          "kind": "frames",
+          "bytes": 5573,
+          "sha256": "0434119983d5b10fb78ff618b29885ae296e64023fee0008101a8d2c8fdc5ae8"
+        },
+        {
+          "name": "avc_aac_noeditlist.streams.json",
+          "kind": "streams",
+          "bytes": 4466,
+          "sha256": "5f83ecf069470495ff463bb00f674c131571bb4806715a2e0dcbadfc32dac362"
+        },
+        {
+          "name": "avc_aac_noeditlist.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5286,
+          "sha256": "f590e0a0a7bdb7bdb92292739f899d298837985e3b04f17e93524e9294587333"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_cut_copy.mp4",
+      "role": "Stream copy of 2.4 s taken from 1.3 s of a 4 s encode: video starts on the preceding key frame and edit lists with media_time > 0 hide the preroll",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_cut_copy.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 tmp_long.mp4",
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -ss 1.3 -i tmp_long.mp4 -t 2.4 -c copy avc_aac_cut_copy.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 70,
+            "rawPackets": 70,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 121,
+            "rawPackets": 121,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_cut_copy.mp4",
+          "kind": "fixture",
+          "bytes": 23360,
+          "sha256": "666bb1b7d08a0e1136144c24a8e975eff60b32706900ef8075de5f78dff5327e"
+        },
+        {
+          "name": "avc_aac_cut_copy.packets.csv",
+          "kind": "packets",
+          "bytes": 6137,
+          "sha256": "fc1f5342e5c7b84d80f3c091bb5175a6236618b9a20912faa103a288cb278bcd"
+        },
+        {
+          "name": "avc_aac_cut_copy.frames.csv",
+          "kind": "frames",
+          "bytes": 5658,
+          "sha256": "ecc84262d954eebeab96a184c05a2e335a377ecdc89a55b3a8010854ba0c6ee1"
+        },
+        {
+          "name": "avc_aac_cut_copy.streams.json",
+          "kind": "streams",
+          "bytes": 4465,
+          "sha256": "644a9acbb26f94135c1dce8a66d9b985c8a69ff45c5940389164b50e96eb7aab"
+        },
+        {
+          "name": "avc_aac_cut_copy.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 6160,
+          "sha256": "7981af84a79cd7b70126cfc9fdd5d5eb01c6dbc81df8d8bac91bac3af8b9e9f7"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_cmaf_init.mp4",
+      "role": "CMAF / HLS-fMP4 initialization segment (ftyp iso5 + moov with mvex, empty sample tables), video and audio",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "init",
+      "decodes": false,
+      "oracleSource": [
+        "avc_aac_cmaf_init.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -f hls -hls_segment_type fmp4 -hls_time 1 -hls_list_size 0 -hls_fmp4_init_filename tmp_hls_init.mp4 -hls_segment_filename tmp_hls_seg%d.m4s tmp_hls_index.m3u8",
+        "copy tmp_hls_init.mp4 -> avc_aac_cmaf_init.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 0,
+            "rawPackets": 0,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 0,
+            "rawPackets": 0,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_cmaf_init.mp4",
+          "kind": "fixture",
+          "bytes": 1352,
+          "sha256": "94867131b08cd0d9d37b3f78e9a4a1cd83e74606f32c9b7c3eded8b1ce13dc2f"
+        },
+        {
+          "name": "avc_aac_cmaf_init.packets.csv",
+          "kind": "packets",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "name": "avc_aac_cmaf_init.frames.csv",
+          "kind": "frames",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "name": "avc_aac_cmaf_init.streams.json",
+          "kind": "streams",
+          "bytes": 3897,
+          "sha256": "a6138f509cdc1339616a2c445e5f6818d438ad11ca7d507693fd934543cad0cf"
+        },
+        {
+          "name": "avc_aac_cmaf_init.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_cmaf_segment.m4s",
+      "role": "First CMAF media segment (styp, 2 sidx, moof with a video and an audio traf, mdat), decode time 0; only meaningful together with the init segment",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "segment",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_cmaf_init.mp4",
+        "avc_aac_cmaf_segment.m4s"
+      ],
+      "positionBase": 1352,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -f hls -hls_segment_type fmp4 -hls_time 1 -hls_list_size 0 -hls_fmp4_init_filename tmp_hls_init.mp4 -hls_segment_filename tmp_hls_seg%d.m4s tmp_hls_index.m3u8",
+        "copy tmp_hls_seg0.m4s -> avc_aac_cmaf_segment.m4s"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "styp",
+          "sidx",
+          "sidx",
+          "moof",
+          "mdat"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 25,
+            "rawPackets": 25,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 41,
+            "rawPackets": 41,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_cmaf_segment.m4s",
+          "kind": "fixture",
+          "bytes": 7632,
+          "sha256": "38bd3257f1214bdd8384f16d1f8659ae9b1adff2df9402112f59d5faa1e00887"
+        },
+        {
+          "name": "avc_aac_cmaf_segment.packets.csv",
+          "kind": "packets",
+          "bytes": 2042,
+          "sha256": "4378a789b107d8e90105bbf74d74ad2fc7a8e5ce96df5791fd475d5b270a5c0b"
+        },
+        {
+          "name": "avc_aac_cmaf_segment.frames.csv",
+          "kind": "frames",
+          "bytes": 2228,
+          "sha256": "6155ff95d7e327b946f373d93b9a5487749f3fb64367d1d139f9acdedc7f3e9a"
+        },
+        {
+          "name": "avc_aac_cmaf_segment.streams.json",
+          "kind": "streams",
+          "bytes": 4418,
+          "sha256": "497ced817ce1f82419eec9cb760405182c9bb59d0d29db7fac76096093fec9d6"
+        },
+        {
+          "name": "avc_aac_cmaf_segment.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 2032,
+          "sha256": "3529c177960b7d60c308b82ffb239b7a19a8e8d6ee04fd7025df3770d3622daa"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_cmaf_segment2.m4s",
+      "role": "Second CMAF media segment: continues the first one with non-zero tfdt values",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "segment",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_cmaf_init.mp4",
+        "avc_aac_cmaf_segment2.m4s"
+      ],
+      "positionBase": 1352,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -f hls -hls_segment_type fmp4 -hls_time 1 -hls_list_size 0 -hls_fmp4_init_filename tmp_hls_init.mp4 -hls_segment_filename tmp_hls_seg%d.m4s tmp_hls_index.m3u8",
+        "copy tmp_hls_seg1.m4s -> avc_aac_cmaf_segment2.m4s"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "styp",
+          "sidx",
+          "sidx",
+          "moof",
+          "mdat"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 25,
+            "rawPackets": 25,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 43,
+            "rawPackets": 43,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_cmaf_segment2.m4s",
+          "kind": "fixture",
+          "bytes": 7950,
+          "sha256": "273938ecb2ec3d70f22467d96831d0b64fedc4943e270f23b9bffaebf8dbda3a"
+        },
+        {
+          "name": "avc_aac_cmaf_segment2.packets.csv",
+          "kind": "packets",
+          "bytes": 2167,
+          "sha256": "58bf2af2725f857118f55089efbefc9c64eea764d52e1cefee43a8b1a0919db8"
+        },
+        {
+          "name": "avc_aac_cmaf_segment2.frames.csv",
+          "kind": "frames",
+          "bytes": 2322,
+          "sha256": "ab9e05dae9e768a0e4c8ef4ad185854f61d66f590b74c2ade8d4bf271027c5db"
+        },
+        {
+          "name": "avc_aac_cmaf_segment2.streams.json",
+          "kind": "streams",
+          "bytes": 4421,
+          "sha256": "6ffe93e33e5fe27467a40ac7d89983ff0dc1d4a7cad1b4b3339388735bbeaada"
+        },
+        {
+          "name": "avc_aac_cmaf_segment2.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 2167,
+          "sha256": "9d046d14b268299f5180ddf18361ae2b6b2f12626b81d7bff7f6a03fca050d30"
+        }
+      ]
+    },
+    {
+      "name": "avc_aac_multi_mdat.mp4",
+      "role": "Classic file with two mdat boxes and a free box between them: avc_aac_bframes.mp4 with its mdat split at a chunk boundary",
+      "origin": "real-encoder+surgery",
+      "synthetic": "Container layout only; every sample is byte-identical to avc_aac_bframes.mp4",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_aac_multi_mdat.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "Mp4FixtureTool multi-mdat avc_aac_bframes.mp4 avc_aac_multi_mdat.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_aac_multi_mdat.mp4",
+          "kind": "fixture",
+          "bytes": 21083,
+          "sha256": "91bafed8c9fcd9f0d10cebf857c38b15d8188faecf0a88d7f2811a6779d74b50"
+        },
+        {
+          "name": "avc_aac_multi_mdat.packets.csv",
+          "kind": "packets",
+          "bytes": 5270,
+          "sha256": "fc99403bd62b30f4854ea62c363472ecae182fed8c396edb7a904f1d823cab9f"
+        },
+        {
+          "name": "avc_aac_multi_mdat.frames.csv",
+          "kind": "frames",
+          "bytes": 5530,
+          "sha256": "7f5e9a0cc6c85a44d12c7bb57e2bad1ae60cc255e1fa55c8f767b0cb704cc9d9"
+        },
+        {
+          "name": "avc_aac_multi_mdat.streams.json",
+          "kind": "streams",
+          "bytes": 4466,
+          "sha256": "43f0ab0402df5163280157bde57337d9817f0305c612a2cb90aca9eae5c311ed"
+        },
+        {
+          "name": "avc_aac_multi_mdat.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5278,
+          "sha256": "c04a65b3402721d0ac4c948721e176f8415b948430d179ee40d980ae0d05df4d"
+        }
+      ]
+    },
+    {
+      "name": "avc_timecode.mov",
+      "role": "QuickTime file with a timecode track (tmcd, -metadata timecode=01:00:00:00) next to video and audio",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_timecode.mov"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -metadata timecode=01:00:00:00 avc_timecode.mov"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "wide",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          },
+          {
+            "index": 2,
+            "codecType": "data",
+            "codecName": null,
+            "codecTag": "tmcd",
+            "packets": 1,
+            "rawPackets": 1
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_timecode.mov",
+          "kind": "fixture",
+          "bytes": 21712,
+          "sha256": "7df8984095c919873638f6931022703071bc6727244ddf3df6a231cd5fddf225"
+        },
+        {
+          "name": "avc_timecode.packets.csv",
+          "kind": "packets",
+          "bytes": 5292,
+          "sha256": "166719490b7df883941596b57dbe1c37e3adcddb3ba921403fbc4765f68d4d72"
+        },
+        {
+          "name": "avc_timecode.frames.csv",
+          "kind": "frames",
+          "bytes": 5530,
+          "sha256": "7f5e9a0cc6c85a44d12c7bb57e2bad1ae60cc255e1fa55c8f767b0cb704cc9d9"
+        },
+        {
+          "name": "avc_timecode.streams.json",
+          "kind": "streams",
+          "bytes": 5904,
+          "sha256": "4827973297735a445fabf09d235463c6faea26cc3c899fcd47b0f83c2f56f827"
+        },
+        {
+          "name": "avc_timecode.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5300,
+          "sha256": "6ba1df4301ba89345108f5b1181ab469d647a5956f33cec7db624cb04692e432"
+        }
+      ]
+    },
+    {
+      "name": "avc_mov_text.mp4",
+      "role": "mov_text (tx3g) subtitle track from a generated two-cue SRT, video and audio; mvhd timescale is 441000000",
+      "origin": "real-encoder",
+      "synthetic": "none",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_mov_text.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "write tmp_subs.srt: cue 1 0.2-1.0 s \"First line\", cue 2 1.2-2.2 s \"Second line\" / \"with two rows\" (CRLF, UTF-8, 110 bytes)",
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=2.4 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.4 -i tmp_subs.srt -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 2 -pix_fmt yuv420p -c:a aac -b:a 24k -ac 1 -c:s mov_text avc_mov_text.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "free",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          },
+          {
+            "index": 1,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 105,
+            "rawPackets": 105,
+            "sampleRate": 44100,
+            "channels": 1
+          },
+          {
+            "index": 2,
+            "codecType": "subtitle",
+            "codecName": "mov_text",
+            "codecTag": "tx3g",
+            "packets": 4,
+            "rawPackets": 5
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_mov_text.mp4",
+          "kind": "fixture",
+          "bytes": 21660,
+          "sha256": "c727d03a6e68d8a9be0d1f7a49d79e06df6b07756a36953d36c66944042ed189"
+        },
+        {
+          "name": "avc_mov_text.packets.csv",
+          "kind": "packets",
+          "bytes": 5407,
+          "sha256": "8b0e346e8bf5e327d8636680ac7409e5267735fb21055a8fae13b95aa593ea30"
+        },
+        {
+          "name": "avc_mov_text.frames.csv",
+          "kind": "frames",
+          "bytes": 5534,
+          "sha256": "ff3a7eba981e0804a6bfe1e0699c02a9ae5b2d62fb84124322e825577472dad0"
+        },
+        {
+          "name": "avc_mov_text.streams.json",
+          "kind": "streams",
+          "bytes": 5902,
+          "sha256": "6ecc88566820ad5727867b151aa90898d46663cbd326439f20c1164520576e90"
+        },
+        {
+          "name": "avc_mov_text.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 5453,
+          "sha256": "6e8467d55969da9735133f273ddf387cb9a748c317aa8749f071efd291fa601b"
+        }
+      ]
+    },
+    {
+      "name": "aac_he_esds.mp4",
+      "role": "mp4a/esds whose AudioSpecificConfig signals explicit HE-AAC v1 (AOT 5 + SBR, 24 kHz core, 48 kHz output), audio only",
+      "origin": "builder-real-samples",
+      "synthetic": "STRUCTURAL stand-in: the access units are plain AAC-LC from FFmpeg's encoder without an SBR extension payload, so FFmpeg reports profile LC; libfdk_aac is not available in this build, hence no real HE-AAC stream",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "aac_he_esds.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i sine=frequency=440:sample_rate=24000:duration=2.4 -c:a aac -b:a 32k -ac 2 -f adts tmp_he.adts",
+        "Mp4FixtureTool he-aac tmp_he.adts aac_he_esds.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "audio",
+            "codecName": "aac",
+            "codecTag": "mp4a",
+            "packets": 58,
+            "rawPackets": 58,
+            "sampleRate": 48000,
+            "channels": 2
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "aac_he_esds.mp4",
+          "kind": "fixture",
+          "bytes": 10331,
+          "sha256": "e4e62c10dc9965444641ed0ebb27dc4de08f60a773f0fefd46ffdb225f6cee3d"
+        },
+        {
+          "name": "aac_he_esds.packets.csv",
+          "kind": "packets",
+          "bytes": 1906,
+          "sha256": "d1d957274664112faa900b077b6be95aa0f83f66c8f9fa26ccfb9e9f936a7d76"
+        },
+        {
+          "name": "aac_he_esds.frames.csv",
+          "kind": "frames",
+          "bytes": 1218,
+          "sha256": "91c4ec38b1c303c7bdd3493ff236429e0550837638138070d7b9bcf997efe584"
+        },
+        {
+          "name": "aac_he_esds.streams.json",
+          "kind": "streams",
+          "bytes": 2328,
+          "sha256": "8f61962d6cd2eebccc571db1ee10b7fafdbe0402ec64cee161ee2b1b31174714"
+        },
+        {
+          "name": "aac_he_esds.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1906,
+          "sha256": "d1d957274664112faa900b077b6be95aa0f83f66c8f9fa26ccfb9e9f936a7d76"
+        }
+      ]
+    },
+    {
+      "name": "avc_resolution_change.mp4",
+      "role": "One video track whose stsd has two avc1 entries (96x64 then 128x96, different SPS and PPS); stsc switches entries mid-track; samples are real x264 pictures",
+      "origin": "builder-real-samples",
+      "synthetic": "Container written by Mp4Builder around real x264 access units (no FFmpeg muxer involved)",
+      "container": "classic",
+      "decodes": true,
+      "oracleSource": [
+        "avc_resolution_change.mp4"
+      ],
+      "positionBase": 0,
+      "commands": [
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=96x64:rate=25:duration=1.2 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 0 -pix_fmt yuv420p -f h264 tmp_rc_a.h264",
+        "ffmpeg -hide_banner -loglevel warning -nostats -nostdin -y -threads 1 -f lavfi -i testsrc2=size=128x96:rate=25:duration=1.2 -c:v libx264 -preset medium -crf 34 -g 25 -profile:v high -bf 0 -pix_fmt yuv420p -f h264 tmp_rc_b.h264",
+        "Mp4FixtureTool resolution-change 96x64 tmp_rc_a.h264 128x96 tmp_rc_b.h264 avc_resolution_change.mp4"
+      ],
+      "facts": {
+        "topLevelBoxes": [
+          "ftyp",
+          "mdat",
+          "moov"
+        ],
+        "streams": [
+          {
+            "index": 0,
+            "codecType": "video",
+            "codecName": "h264",
+            "codecTag": "avc1",
+            "packets": 60,
+            "rawPackets": 60,
+            "width": 96,
+            "height": 64
+          }
+        ]
+      },
+      "mustNotFire": {
+        "severityAbove": "Info",
+        "ruleIds": []
+      },
+      "files": [
+        {
+          "name": "avc_resolution_change.mp4",
+          "kind": "fixture",
+          "bytes": 15125,
+          "sha256": "4d88963a82d23c9c2697c18a3820b6abf0695cd41305cb03ccbd07dab104188e"
+        },
+        {
+          "name": "avc_resolution_change.packets.csv",
+          "kind": "packets",
+          "bytes": 1878,
+          "sha256": "40b0155fdd4321112d8cd68de693de4f4d1f1a1926be13d5eb92e635bf5e8f76"
+        },
+        {
+          "name": "avc_resolution_change.frames.csv",
+          "kind": "frames",
+          "bytes": 3486,
+          "sha256": "8a90fffcbdfcd3fcdd1b0d037db3d537caf54d06a3cd1e509dab99f668ef0d62"
+        },
+        {
+          "name": "avc_resolution_change.streams.json",
+          "kind": "streams",
+          "bytes": 2638,
+          "sha256": "755199a4171d2a03834b9986bf32c3f9d4db616a0d23d1a03dcbe724202d7cfa"
+        },
+        {
+          "name": "avc_resolution_change.raw.packets.csv",
+          "kind": "rawPackets",
+          "bytes": 1878,
+          "sha256": "40b0155fdd4321112d8cd68de693de4f4d1f1a1926be13d5eb92e635bf5e8f76"
+        }
+      ]
+    }
+  ]
+}

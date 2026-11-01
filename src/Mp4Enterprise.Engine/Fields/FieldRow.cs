@@ -1,3 +1,5 @@
+using Mp4Enterprise.Core;
+
 namespace Mp4Enterprise.Engine.Fields;
 
 /// <summary>
@@ -14,6 +16,8 @@ internal sealed record FieldRow(int Depth, string Path, string Name, string Raw,
     public int BitLength { get; init; }
     /// <summary>A heading row that groups the rows after it (a box, a structure or a table entry).</summary>
     public bool IsGroup { get; init; }
+    /// <summary>Worst severity of the findings that point at this row (by field path or by byte range); null when none does. Set by the details builder, never by a parser.</summary>
+    public Severity? Mark { get; init; }
 }
 
 /// <summary>A titled run of rows. For paged tables <see cref="TotalRows"/> is the number of entries in the whole table and <see cref="FirstRow"/> the first entry this window holds.</summary>

@@ -1,3 +1,5 @@
+using Mp4Enterprise.Core;
+
 namespace Mp4Enterprise.Engine.Fields;
 
 /// <summary>
@@ -67,6 +69,16 @@ internal sealed class FieldRecorder
 
     /// <summary>A free-text line without a field behind it (for example "entries after 200 are not shown").</summary>
     public void Note(string text) => Add("", text, "", null, -1, 0, -1, 0, isGroup: false);
+
+    /// <summary>Puts a severity mark on the row added last; when it already has one, the worse of the two stays.</summary>
+    public void Mark(Severity severity)
+    {
+        if (current is null || current.Rows.Count == 0) return;
+        var last = current.Rows.Count - 1;
+        var row = current.Rows[last];
+        if (row.Mark is { } existing && existing >= severity) return;
+        current.Rows[last] = row with { Mark = severity };
+    }
 
     public FieldDocument Complete()
     {

@@ -18,6 +18,7 @@ internal sealed class RowFormatter
 {
     private const int SummedSampleLimit = 100_000;
     private const int PatternLength = 48;
+    private const int MaxPattern = 256;
     private const int MaxText = 240;
 
     private readonly MediaSnapshot snapshot;
@@ -86,7 +87,7 @@ internal sealed class RowFormatter
         return new OutlineCells(label, time, "", size, TrackSummary(track, stats), mark);
     }
 
-    private string TrackSummary(TrackModel track, TrackStatistics? stats)
+    internal static string TrackSummary(TrackModel track, TrackStatistics? stats)
     {
         List<string> parts = [];
         if (track.Entries.Count > 0)
@@ -204,7 +205,7 @@ internal sealed class RowFormatter
         string info;
         if (boxInfo.Value.TryGetValue(box, out var known)) info = known;
         else if (node.Disposition == BoxDisposition.Container && tree.ChildCount(box) > 0) info = CellText.Plural(tree.ChildCount(box), "box");
-        else info = HelpCatalog.Default.ForBox(node.Type)?.Summary ?? "";
+        else info = EngineHelp.Catalog.ForBox(node.Type)?.Summary ?? "";
         if (node.IsCut) info = Problem(node) + (info.Length > 0 ? "; " + info : "");
         return new OutlineCells(label, "", Fmt.Dec(node.Offset), CellText.Bytes(node.AvailableSize), info, boxMarks.Value.Inside(box));
     }
@@ -244,12 +245,13 @@ internal sealed class RowFormatter
         _ => ""
     };
 
-    /// <summary>The picture types of a run in decode order ("IPBBPBB"), cut off at a fixed length.</summary>
-    private static string Pattern(ITrackAnalysis analysis, int first, int end)
+    /// <summary>The picture types of a run in decode order ("IPBBPBB"), cut off at <paramref name="limit"/> samples (never more than <see cref="MaxPattern"/>).</summary>
+    internal static string Pattern(ITrackAnalysis analysis, int first, int end, int limit = PatternLength)
     {
-        Span<char> kinds = stackalloc char[PatternLength];
+        limit = Math.Clamp(limit, 1, MaxPattern);
+        Span<char> kinds = stackalloc char[MaxPattern];
         var length = 0;
-        for (var i = first; i < end && length < PatternLength; i++)
+        for (var i = first; i < end && length < limit; i++)
         {
             var head = analysis.HeadAt(i);
             if (!head.Examined) return "";
@@ -262,10 +264,10 @@ internal sealed class RowFormatter
             };
         }
         if (length == 0) return "";
-        return end - first > PatternLength ? new string(kinds[..length]) + "..." : new string(kinds[..length]);
+        return end - first > limit ? new string(kinds[..length]) + "..." : new string(kinds[..length]);
     }
 
-    private static long? SumBytes(ITrackIndex index, int first, int end)
+    internal static long? SumBytes(ITrackIndex index, int first, int end)
     {
         if (end - first > SummedSampleLimit) return null;
         long total = 0;
@@ -273,7 +275,7 @@ internal sealed class RowFormatter
         return total;
     }
 
-    private static int? CountSync(ITrackIndex index, int first, int end)
+    internal static int? CountSync(ITrackIndex index, int first, int end)
     {
         if (end - first > SummedSampleLimit) return null;
         var count = 0;
@@ -283,7 +285,7 @@ internal sealed class RowFormatter
     }
 
     /// <summary>Decode-time ticks from the first sample of a run to the end of its last one.</summary>
-    private static long SpanTicks(ITrackIndex index, int first, int end)
+    internal static long SpanTicks(ITrackIndex index, int first, int end)
     {
         if (end <= first) return 0;
         var last = end - 1;

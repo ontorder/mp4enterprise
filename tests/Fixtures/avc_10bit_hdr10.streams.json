@@ -34,7 +34,7 @@
             "start_time": "0.000000",
             "duration_ts": 30720,
             "duration": "2.400000",
-            "bit_rate": "31830",
+            "bit_rate": "32486",
             "bits_per_raw_sample": "10",
             "nb_frames": "60",
             "extradata_size": 49,
@@ -63,7 +63,27 @@
                 "language": "und",
                 "handler_name": "VideoHandler",
                 "encoder": "Lavc63.1.102 libx264"
-            }
+            },
+            "side_data_list": [
+                {
+                    "side_data_type": "Mastering display metadata",
+                    "red_x": "34000/50000",
+                    "red_y": "16000/50000",
+                    "green_x": "13250/50000",
+                    "green_y": "34500/50000",
+                    "blue_x": "7500/50000",
+                    "blue_y": "3000/50000",
+                    "white_point_x": "15635/50000",
+                    "white_point_y": "16450/50000",
+                    "min_luminance": "1/10000",
+                    "max_luminance": "10000000/10000"
+                },
+                {
+                    "side_data_type": "Content light level metadata",
+                    "max_content": 1000,
+                    "max_average": 400
+                }
+            ]
         }
     ],
     "format": {
@@ -75,8 +95,8 @@
         "format_long_name": "QuickTime / MOV",
         "start_time": "0.000000",
         "duration": "2.400000",
-        "size": "11026",
-        "bit_rate": "36753",
+        "size": "11310",
+        "bit_rate": "37700",
         "probe_score": 100,
         "tags": {
             "major_brand": "isom",

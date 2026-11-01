@@ -75,7 +75,7 @@ internal static class OutlineLocator
             case EntityKind.Box:
             {
                 if (key.A < 0 || key.A >= snapshot.Tree.Count) return null;
-                var track = TrackContaining(snapshot, (int)key.A);
+                var track = snapshot.TrackContaining((int)key.A);
                 return new OutlineTarget(track is null ? EntityKey.File : EntityKey.Track(track.Ordinal), false);
             }
 
@@ -175,48 +175,8 @@ internal static class OutlineLocator
 
     private static OutlineTarget AtOffset(BoxTree tree, long offset, bool exact)
     {
-        var (box, contains) = BoxAt(tree, offset);
+        var (box, contains) = tree.BoxAt(offset);
         if (box < 0) return new OutlineTarget(EntityKey.File, false);
         return new OutlineTarget(EntityKey.Box(box), exact && contains);
-    }
-
-    /// <summary>
-    /// The innermost box that holds a file offset. When no box does (a gap between boxes, or bytes after the last one) it
-    /// is the top-level box that precedes the offset, with <c>Contains</c> false; -1 when the offset is before every box.
-    /// </summary>
-    private static (int Box, bool Contains) BoxAt(BoxTree tree, long offset)
-    {
-        // Boxes are stored in file order, so the last one starting at or before the offset is the only candidate.
-        int low = 0, high = tree.Count - 1, found = -1;
-        while (low <= high)
-        {
-            var mid = (int)(((long)low + high) >> 1);
-            if (tree[mid].Offset <= offset) { found = mid; low = mid + 1; }
-            else high = mid - 1;
-        }
-        if (found < 0) return (-1, false);
-
-        var top = found;
-        for (var box = found; box >= 0; box = Up(tree, box))
-        {
-            if (offset < tree[box].End) return (box, true);
-            top = box;
-        }
-        return (top, false);
-    }
-
-    private static int Up(BoxTree tree, int box)
-    {
-        var parent = tree[box].ParentIndex;
-        return parent >= 0 && parent < box ? parent : -1;
-    }
-
-    private static TrackModel? TrackContaining(MediaSnapshot snapshot, int box)
-    {
-        var tree = snapshot.Tree;
-        for (var node = box; node >= 0; node = Up(tree, node))
-            foreach (var track in snapshot.Movie.Tracks)
-                if (track.TrakBoxIndex == node) return track;
-        return null;
     }
 }

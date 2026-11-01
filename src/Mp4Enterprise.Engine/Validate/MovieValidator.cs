@@ -133,9 +133,11 @@ internal static class MovieValidator
         var stsd = tree[track.StsdBoxIndex];
         if (track.Entries.Count == 0)
         {
+            // A cut box can end before the entry_count field, and a finding must not point past the end of the file.
+            var cut = stsd.IsCut ? " (the box is cut short)" : "";
             sink.Report(MovieRules.StsdEmpty, stsd.Key,
-                $"The sample description box (stsd) of {track.Name} holds no sample entry, so the codec of the track is unknown.",
-                stsd.PayloadOffset + 4, fieldPath: "stsd.entry_count");
+                $"The sample description box (stsd) of {track.Name} holds no sample entry{cut}, so the codec of the track is unknown.",
+                Math.Min(stsd.PayloadOffset + 4, stsd.End), fieldPath: "stsd.entry_count");
             return;
         }
 

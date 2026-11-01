@@ -116,4 +116,49 @@ internal sealed class BoxTree
 
     /// <summary>One past the last node of the subtree rooted at <paramref name="index"/> (pre-order, so descendants are contiguous).</summary>
     public int SubtreeEnd(int index) => subtreeEnd[index];
+
+    /// <summary>The parent of a node, or -1 for a top-level box (or a parent index that does not precede the child, which only a corrupt tree could hold).</summary>
+    public int ParentOf(int index)
+    {
+        var parent = Nodes[index].ParentIndex;
+        return parent >= 0 && parent < index ? parent : -1;
+    }
+
+    /// <summary>The offset of the first box that starts after <paramref name="offset"/> (at any depth), or -1 when none does.</summary>
+    public long NextStartAfter(long offset)
+    {
+        int low = 0, high = Nodes.Count - 1, found = Nodes.Count;
+        while (low <= high)
+        {
+            var mid = (int)(((long)low + high) >> 1);
+            if (Nodes[mid].Offset > offset) { found = mid; high = mid - 1; }
+            else low = mid + 1;
+        }
+        return found < Nodes.Count ? Nodes[found].Offset : -1;
+    }
+
+    /// <summary>
+    /// The innermost box that holds a file offset. When no box does (a gap between boxes, or bytes after the last one) it
+    /// is the top-level box that precedes the offset, with <c>Contains</c> false; -1 when the offset is before every box.
+    /// </summary>
+    public (int Box, bool Contains) BoxAt(long offset)
+    {
+        // Boxes are stored in file order, so the last one starting at or before the offset is the only candidate.
+        int low = 0, high = Nodes.Count - 1, found = -1;
+        while (low <= high)
+        {
+            var mid = (int)(((long)low + high) >> 1);
+            if (Nodes[mid].Offset <= offset) { found = mid; low = mid + 1; }
+            else high = mid - 1;
+        }
+        if (found < 0) return (-1, false);
+
+        var top = found;
+        for (var box = found; box >= 0; box = ParentOf(box))
+        {
+            if (offset < Nodes[box].End) return (box, true);
+            top = box;
+        }
+        return (top, false);
+    }
 }
