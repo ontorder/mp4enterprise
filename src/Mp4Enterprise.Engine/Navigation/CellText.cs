@@ -61,15 +61,18 @@ internal static class CellText
         var clean = text.Length <= max;
         if (clean)
             foreach (var c in text)
-                if (char.IsControl(c)) { clean = false; break; }
+                if (Unsafe(c)) { clean = false; break; }
         if (clean) return text;
 
         var builder = new System.Text.StringBuilder(Math.Min(text.Length, max + 3));
         foreach (var c in text)
         {
             if (builder.Length >= max) { builder.Append("..."); break; }
-            builder.Append(char.IsControl(c) ? ' ' : c);
+            builder.Append(Unsafe(c) ? ' ' : c);
         }
         return builder.ToString();
     }
+
+    private static bool Unsafe(char value) => char.IsControl(value) ||
+        char.GetUnicodeCategory(value) == UnicodeCategory.Format;
 }

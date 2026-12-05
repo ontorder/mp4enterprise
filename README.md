@@ -3,14 +3,16 @@
 Planning a local, evidence-first MP4 inspection, validation, and best-effort
 recovery workstation for streaming operators.
 
-**Status: phase 1 read-only structure inspector implemented; recovery remains planned.**
+**Status: phase 2 read-only sample/header inspector implemented; recovery remains planned.**
 C# / WinForms is backed by an isolated windowless worker, also usable through
 structured job files. No FFmpeg, native decoder or embedded public .NET API is
 required for this increment.
 
-The inspector reads box headers, descends a small known-container set and shows
-offsets, extents, raw header bytes and findings. It does **not** validate sample
-tables, compressed packets, frames, color, playback, or repair anything.
+The inspector maps classic MP4 sample tables, checks sample locations and exact
+timing, inspects AVC NAL/parameter/slice headers and AAC configuration, and compares
+container/bitstream color declarations. Virtual Media, GOP, Boxes and Findings
+views share field explanations and evidence links. It does **not** decode frames,
+inspect actual pixel range, prove playback, index fragmented samples, or repair files.
 
 ## Build and run
 
@@ -19,16 +21,21 @@ and .NET 11 Desktop Runtime for the framework-dependent GUI.
 
 ```powershell
 dotnet build Mp4Enterprise.slnx -c Release
+dotnet test tests\Mp4Enterprise.Engine.Tests -c Release
 dotnet test tests\Mp4Enterprise.Tests -c Release
 dotnet format Mp4Enterprise.slnx --verify-no-changes --no-restore
-dotnet publish src\Mp4Enterprise.WinForms -c Release --no-self-contained -o artifacts\phase1
-.\artifacts\phase1\Mp4Enterprise.WinForms.exe
+dotnet publish src\Mp4Enterprise.WinForms -c Release --no-self-contained -o artifacts\phase2
+.\artifacts\phase2\Mp4Enterprise.WinForms.exe
 ```
 
-Copy the **entire** `artifacts\phase1` directory, including its `worker`
+Copy the **entire** `artifacts\phase2` directory, including its `worker`
 subdirectory. The GUI can also take one file path as an argument. In the GUI,
 Open starts a separate worker; Cancel retains partial evidence where available;
 Export writes a new JSON report and refuses existing destinations.
+Double-click a hierarchy row (or press Enter) to expand it. Select a field for
+its explanation; Findings offers navigation to the original subject. Field and
+table windows can be paged independently. Seconds and GOPs are navigation groups,
+not invented objects in the MP4.
 
 Compatibility target: **Windows 10 22H2 x64**. Development/integration checks
 were performed on Windows 11 build 26200. Windows 10 target-machine qualification,
@@ -45,27 +52,36 @@ the worker and explicitly wait for its process (a windowless executable may
 otherwise return the shell prompt immediately):
 
 ```powershell
-$p = Start-Process -FilePath .\artifacts\phase1\worker\Mp4Enterprise.Worker.exe `
+$p = Start-Process -FilePath .\artifacts\phase2\worker\Mp4Enterprise.Worker.exe `
   -ArgumentList '--request "C:\Jobs\inspect-request.json"' -Wait -PassThru
 $p.ExitCode
 ```
 
-Schema 1 supports only `operation: "inspect"`. Unknown/duplicate fields, unsupported
+Schema 2 supports only `operation: "inspect"`; schema 1 is no longer accepted.
+`bitstream` selects `off`, `light` (default), or `full`. Full mode still checks
+compressed headers, not entropy decoding or picture reconstruction. `failOn`
+selects `error` (default), `warning`, or `none`; heuristic findings never gate a job.
+Unknown/duplicate fields, unsupported
 versions and invalid limits are rejected. Producer hints and recovery settings
 in the design documents are **not implemented**. Use normal absolute local
 drive-letter paths; UNC/device paths and alternate streams are rejected.
 
 | Exit | Meaning |
 |---|---|
-| 0 | Supported header traversal completed; **not** a video-validity verdict |
-| 2 | Partial/unconfirmed inspection, including structural problems or limits |
+| 0 | Requested supported checks completed without gating findings; **not** a playback-validity verdict |
+| 1 | Specification/interoperability findings meet `failOn` |
+| 2 | Degrading incomplete/unsupported coverage |
 | 3 | Invalid request/arguments |
 | 4 | Processing, startup, logging or export failure |
 | 5 | Cancelled inspection (interactive transport supports cancellation) |
 
-The result contains the job ID, evidence revision, explicit inspection scope,
-box records, findings and stop reason. Header identities are indexes within
-that revision, not stable across reopening. Initialization/crash/output failures
+Exit precedence is cancellation (5), gating finding (1), failed coverage (4),
+degrading incomplete coverage (2), then success (0).
+The result contains the job ID, exit code, evidence revision, scope, effective
+limits, track statistics/facts, coverage, findings/evidence, rule revisions and
+parameters, affected sample ranges, and producer clues. Entity identities belong to
+that revision, not across reopening. Producer clues are not authenticated identities.
+Initialization/crash/output failures
 may leave no final result: callers must check process exit and the matching result,
 not assume that a missing report means success.
 
@@ -81,23 +97,35 @@ path is displayed. Each log has an 8 MiB hard quota; reaching it fails the job
 rather than dropping required records. Automatic cross-session retention/rotation
 is not implemented; logs can contain local paths and should be handled accordingly.
 
-## Phase 1 bounds and behavior
+## Phase 2 bounds and behavior
 
 - Read-only source lease denies concurrent modification/deletion while open.
   Reports/logs use new files; report publication is non-overwriting.
-- Defaults: 10,000 boxes, depth 24, 1 MiB header reads and 60 seconds. Hard caps:
-  50,000 boxes, depth 64, 16 MiB header reads and 600 seconds. Findings stop at
-  1,000 with explicit partial coverage; reports are capped at 64 MiB.
-- Payload bytes are skipped, not loaded. Unknown boxes and special containers
-  requiring extra interpretation remain opaque. A familiar FourCC is only
-  BMFF-like evidence; brands and full MP4 validity are not checked.
+- Defaults: 15 minutes, 1 GiB accounted analysis state, five million samples per
+  track/eight million per file, 256 MiB light-mode sample budget per track.
+  Structure traversal caps at 250,000 boxes/depth 32. Limits produce explicit
+  partial coverage. Finding examples and affected ranges are bounded; exact
+  occurrence counts remain available. Reports stream to a 64 MiB output cap.
+- Media payloads are read through bounded windows, not loaded wholesale.
+  Recognized box-local checks use at most 1 MiB per box; larger payloads are
+  explicitly unchecked. Unknown boxes remain visible without a validity claim.
+  Fragment defaults/headers can be inspected, but fragment sample checks remain
+  unsupported. Color checks compare declarations, not decoded pixels. MMCO 5
+  reset pictures have explicit partial POC/CTS-comparison coverage.
 - Results publish once at completion/cancellation. The virtual GUI fetches
   100-row pages with an eight-page cache; there is no disk-backed sample index.
-- IPC is a current-user, local-only, bounded named pipe; worker ownership uses
-  a kill-on-close Windows job. Close/disconnect cancels work; the GUI terminates
+- IPC is a current-user, local-only, 1 MiB framed named pipe with schema-2
+  handshake and evidence/view revisions. Commands: `hello`, `open`, `status`,
+  `cancel`, `outline.open/rows/toggle/locate`, `details`, `help`, `report.export`,
+  `shutdown`. Pages cap at 200 rows; details reads cap at 8 MiB/two seconds.
+  Field and related-finding payloads are bounded separately; omitted related
+  findings are counted, with the full bounded example set available in the report.
+  Worker ownership uses a kill-on-close Windows job and a 3 GiB process-memory
+  ceiling (also applied to direct batch launches). Close/disconnect cancels work; the GUI terminates
   an unresponsive owned worker after its shutdown deadline. Idle pipe sessions
   expire after 15 minutes; reopen the source if a session has expired.
-- `Core` holds evidence values; `Engine` owns inspection; `Contracts` defines
+- `Core` holds shared vocabulary; `Engine` owns parsing/indexing/assessment and
+  exposes DTOs only through its worker-facing facade; `Contracts` defines
   wire messages; `Hosting` holds shared pipe/log/process/file support;
   `Worker` hosts processing; `WinForms` does not reference the engine.
 
@@ -109,7 +137,9 @@ The desktop test requires an interactive Windows desktop; use
 Fixtures, including intentionally missing paths, belong under a dedicated
 temporary test directory (`%TEMP%\Mp4EnterpriseTests`) or repository
 `artifacts\smoke-tests`, never directly under a drive root.
-No external media corpus or codec conformance validation is included.
+Committed small encoder-generated/synthetic fixtures include ffprobe oracles,
+provenance and hashes. They are not a codec-conformance certification suite;
+structural stand-ins and intentionally malformed fixtures are labeled as such.
 
 ## Design documents
 

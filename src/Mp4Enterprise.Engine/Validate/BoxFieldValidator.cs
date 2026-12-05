@@ -20,6 +20,7 @@ internal static class BoxFieldValidator
         var trackEnd = -1;
         var skipped = 0;
         var trex = new Dictionary<int, HashSet<uint>>();
+        var incompleteTrex = new HashSet<int>();
         foreach (var node in tree.Nodes)
         {
             if (context.Budget.ShouldStop())
@@ -34,15 +35,18 @@ internal static class BoxFieldValidator
             var parent = tree.ParentOf(node.Index);
             var parentType = parent < 0 ? 0 : tree[parent].TypeCode;
             if (BoxDescribers.Find(node.TypeCode, parentType) is null) continue;
+            var isTrex = node.TypeCode == Fcc.Of("trex") && parentType == Fcc.Of("mvex");
             if (node.IsCut)
             {
                 skipped++;
+                if (isTrex) incompleteTrex.Add(parent);
                 continue;
             }
             var prefixOnly = BoxInspection.PrefixOnly(node.TypeCode);
             if (!prefixOnly && node.PayloadSize > BoxInspection.MaxPayloadBytes)
             {
                 skipped++;
+                if (isTrex) incompleteTrex.Add(parent);
                 continue;
             }
             var length = prefixOnly ? 0 : (int)node.PayloadSize;
@@ -53,7 +57,7 @@ internal static class BoxFieldValidator
             var samples = track is null ? null : context.Index.ForTrack(track.Ordinal)?.Index.DeclaredCount;
             BoxDescribers.TryDescribe(node.TypeCode, parentType, payload, box, movie.IsQuickTime,
                 BoxInspection.Hints(node, movie, trackIds, entry, samples));
-            if (node.TypeCode == Fcc.Of("trex") && parentType == Fcc.Of("mvex"))
+            if (isTrex)
             {
                 var parsed = TrexBox.Parse(payload, new BoxContext(node.PayloadOffset, node.Key, null, null));
                 if (parsed is not null)
@@ -61,11 +65,12 @@ internal static class BoxFieldValidator
                     if (!trex.TryGetValue(parent, out var ids)) trex[parent] = ids = [];
                     ids.Add(parsed.TrackId);
                 }
+                else incompleteTrex.Add(parent);
             }
         }
         foreach (var node in tree.Nodes)
         {
-            if (node.TypeCode != Fcc.Of("mvex") || node.IsCut) continue;
+            if (node.TypeCode != Fcc.Of("mvex") || node.IsCut || incompleteTrex.Contains(node.Index)) continue;
             MvexBox.CheckTrexCoverage(trackIds, trex.GetValueOrDefault(node.Index) ?? [],
                 new BoxContext(node.PayloadOffset, node.Key, sink, null));
         }

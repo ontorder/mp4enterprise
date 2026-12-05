@@ -101,6 +101,20 @@ public sealed class DetailsIntegrationTests
     }
 
     [Fact]
+    public void Unreadable_trex_does_not_imply_a_missing_trex()
+    {
+        var file = TestFiles.FixtureBytes("avc_fragmented.mp4");
+        using (var original = Snapshots.Keep(file))
+        {
+            var trex = original.Snapshot.Tree.Nodes.First(b => b.Type == "trex");
+            file[trex.PayloadOffset] = 255;
+        }
+        using var opened = Snapshots.Keep(file);
+        Assert.DoesNotContain(opened.Snapshot.Listed, f => f.RuleId == "movie.trex-missing");
+        Assert.Contains(opened.Snapshot.Listed, f => f.Subject == opened.Snapshot.Tree.Nodes.First(b => b.Type == "trex").Key);
+    }
+
+    [Fact]
     public void Generic_box_rules_run_during_analysis_and_details_do_not_count_them_again()
     {
         var file = TestFiles.FixtureBytes("avc_10bit_hdr10.mp4");

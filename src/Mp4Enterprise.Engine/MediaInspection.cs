@@ -117,7 +117,8 @@ public sealed class MediaInspection : IDisposable
         var current = Current();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(2));
-        var page = new DetailsBuilder(current, source, identity.Verify).Build(new(key) { FirstRow = firstRow, Rows = count }, deadline.Token);
+        using var bounded = new RequestSource(source, deadline.Token);
+        var page = new DetailsBuilder(current, bounded, identity.Verify).Build(new(key) { FirstRow = firstRow, Rows = count }, deadline.Token);
         var all = page.Document.Sections.SelectMany(s => s.Rows.Select(r => (Section: s.Title, Row: r))).ToArray();
         var fields = new List<FieldDto>();
         var bytes = 0;
@@ -129,10 +130,19 @@ public sealed class MediaInspection : IDisposable
             if (bytes > 600_000) break;
             fields.Add(item);
         }
-        var findings = page.Findings.Select(f => Finding(current.Listed[(int)f.Key.A], (int)f.Key.A)).ToArray();
+        var findings = new List<FindingDto>();
+        var findingBytes = 0;
+        foreach (var related in page.Findings)
+        {
+            var finding = Finding(current.Listed[(int)related.Key.A], (int)related.Key.A);
+            findingBytes += JsonSerializer.SerializeToUtf8Bytes(finding, WireJson.Options).Length;
+            if (findingBytes > 200_000) break;
+            findings.Add(finding);
+        }
         return new(keyText, Clean(page.Title), Clean(page.Subtitle), page.Status.ToString(), Clean(page.StatusText),
             all.Length, fieldOffset, page.Document.Truncated || fieldOffset + fields.Count < all.Length,
-            fields, findings, page.Subject?.ToString(), Map(page.Help));
+            fields, findings, page.Subject?.ToString(), Map(page.Help))
+        { FindingsOmitted = page.FindingsOmitted + page.Findings.Count - findings.Count };
     }
 
     public HelpDto? Help(string id) => Map(EngineHelp.Catalog.Resolve(id));
@@ -163,26 +173,53 @@ public sealed class MediaInspection : IDisposable
             current.Coverage.Select(c => new CoverageDto(c.Stage, c.Track, c.Scope, c.State.ToString(), c.Reason, c.Degrades, CleanOptional(c.Detail))).ToArray(),
             current.Listed.Select(Finding).ToArray(),
             RuleCatalog.Default.All.Select(r => new RuleDto(r.Id, r.Revision, r.DefaultSeverity, r.Basis, r.Title,
-                r.Explanation, r.WhatToCheck, r.Source is null ? null : r.Source.Standard + ": " + r.Source.Where)).ToArray(),
-            current.Producer.Select(p => new ProducerDto(p.Basis.ToString(), Clean(p.Name), Clean(p.Value), CleanOptional(p.Meaning))).ToArray());
+                r.Explanation, r.WhatToCheck, r.Source is null ? null : r.Source.Standard + ": " + r.Source.Where)
+            { Parameters = r.Parameters.Select(p => new RuleParameterDto(p.Name, p.Value, p.Meaning)).ToArray() }).ToArray(),
+            current.Producer.Select(p => new ProducerDto(p.Basis.ToString(), Clean(p.Name), Clean(p.Value), CleanOptional(p.Meaning))).ToArray())
+        {
+            RuleHits = current.Findings.Hits.Select(h => new RuleHitsDto(h.Rule.Id, h.Track, h.Counts,
+                h.Ranges.Select(r => (IReadOnlyList<SampleRangeDto>)r.Select(p => new SampleRangeDto(p.First, p.Last)).ToArray()).ToArray(),
+                h.RangesTruncated)).ToArray()
+        };
     }
 
     private static FindingDto Finding(Finding f, int index) => new(EntityKey.FindingRow(index).ToString(),
-        f.RuleId, f.Severity, f.Basis, Clean(f.Message), f.Subject.ToString(), f.Offset, f.FieldPath, f.Count);
+        f.RuleId, f.Severity, f.Basis, Clean(f.Message), f.Subject.ToString(), f.Offset, f.FieldPath, f.Count)
+    { Evidence = f.Evidence?.Select(e => new EvidenceDto(Clean(e.Name), Clean(e.Value))).ToArray() ?? [] };
     private static HelpDto? Map(HelpEntry? help) => help is null ? null : new(help.Id, help.Summary, help.Detail, help.Source);
     private static string Clean(string text) => CellText.Clean(text, 1024);
     private static string? CleanOptional(string? text) => text is null ? null : CellText.Clean(text, 1024);
     private MediaSnapshot Current() => snapshot ?? throw new InvalidOperationException("Analysis is not complete.");
     private static OutlineView ParseView(string name) => name switch
     {
-        "media" => OutlineView.Media, "gop" => OutlineView.Gop, "boxes" => OutlineView.Boxes,
-        "findings" => OutlineView.Findings, _ => throw new ArgumentException("Unknown view.")
+        "media" => OutlineView.Media,
+        "gop" => OutlineView.Gop,
+        "boxes" => OutlineView.Boxes,
+        "findings" => OutlineView.Findings,
+        _ => throw new ArgumentException("Unknown view.")
     };
 
     private sealed class ProgressAdapter(IProgress<ProgressDto> target) : IProgress<StageEvent>
     {
         public void Report(StageEvent value) => target.Report(new(value.Stage, value.Track,
             value.Kind.ToString(), Clean(value.Message), value.Fraction));
+    }
+
+    private sealed class RequestSource(IMediaSource inner, CancellationToken token) : IMediaSource
+    {
+        private long bytes;
+        public string Path => inner.Path;
+        public long Length => inner.Length;
+        public int Read(long offset, Span<byte> destination)
+        {
+            token.ThrowIfCancellationRequested();
+            if (destination.Length > (8L << 20) - bytes)
+                throw new OperationCanceledException("Details byte budget reached.");
+            var read = inner.Read(offset, destination);
+            bytes += read;
+            return read;
+        }
+        public void Dispose() { }
     }
 
     public void Dispose() => source.Dispose();

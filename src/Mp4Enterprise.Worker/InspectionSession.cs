@@ -9,15 +9,17 @@ internal sealed class InspectionSession : IAsyncDisposable
 {
     private readonly InspectionRequest request;
     private readonly EventLog log;
-    private readonly StructureInspector inspector;
+    public MediaInspection Inspector { get; }
+    private ProgressDto? progress;
+    public ProgressDto? Progress => Volatile.Read(ref progress);
     private readonly CancellationTokenSource cancellation = new();
     public Task<JobResult> Completion { get; }
 
-    private InspectionSession(InspectionRequest request, EventLog log, StructureInspector inspector)
+    private InspectionSession(InspectionRequest request, EventLog log, MediaInspection inspector)
     {
         this.request = request;
         this.log = log;
-        this.inspector = inspector;
+        Inspector = inspector;
         Completion = Task.Run(RunAsync);
     }
 
@@ -25,11 +27,11 @@ internal sealed class InspectionSession : IAsyncDisposable
     {
         request.Validate(false);
         var log = new EventLog(request.Logging, request.JobId);
-        StructureInspector? inspector = null;
+        MediaInspection? inspector = null;
         try
         {
-            await log.WriteAsync("application", "info", "initialization-started", "Worker schema 1; read-only header inspection.");
-            inspector = new StructureInspector(request.InputPath);
+            await log.WriteAsync("application", "info", "initialization-started", "Worker schema 2; read-only container and sample/header analysis.");
+            inspector = new MediaInspection(request.InputPath);
             await log.WriteAsync("application", "info", "source-opened", request.InputPath);
             await log.WriteAsync("application", "info", "initialization-completed", "Stable read-only source lease acquired.");
             return new InspectionSession(request, log, inspector);
@@ -47,21 +49,27 @@ internal sealed class InspectionSession : IAsyncDisposable
     {
         try
         {
-            await log.WriteAsync("media", "info", "inspection-started", "Known-container box-header traversal; payload validation excluded.");
-            var snapshot = await inspector.InspectAsync(request.Limits, cancellation.Token);
-            await log.WriteAsync("media", "info", "format-observed", snapshot.Summary.FormatEvidence);
-            foreach (var finding in snapshot.Findings)
+            await log.WriteAsync("media", "info", "inspection-started", $"Bitstream mode: {request.Bitstream}; failOn: {request.FailOn}.");
+            var snapshot = Inspector.Analyze(request.Limits, request.Bitstream, new ProgressSink(this), cancellation.Token);
+            foreach (var finding in snapshot.Findings.Take(200))
                 await log.WriteAsync("media", finding.Severity.ToString().ToLowerInvariant(), finding.RuleId,
                     finding.Offset is { } at ? $"Offset {at}: {finding.Message}" : finding.Message);
             await log.WriteAsync("media", "info", "inspection-finished",
-                $"{snapshot.Summary.State}: {snapshot.Summary.StopReason}; {snapshot.Summary.BoxCount} headers.");
-            return new JobResult(1, request.JobId, snapshot.Summary.State.ToString().ToLowerInvariant(), snapshot, null);
+                $"{snapshot.Summary.State}; {snapshot.Summary.BoxCount} boxes; {snapshot.Summary.SampleCount} samples; " +
+                $"{snapshot.Summary.Errors} errors, {snapshot.Summary.Warnings} warnings. Logged at most 200 finding examples; full findings are in the report.");
+            return new JobResult(2, request.JobId, snapshot.Summary.State.ToString().ToLowerInvariant(), snapshot, null)
+            { ExitCode = Inspector.ExitCode(request.FailOn) };
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            await log.WriteAsync("application", "info", "inspection-cancelled", "Cancelled before an analysis snapshot could be published.");
+            return new JobResult(2, request.JobId, "cancelled", null, null) { ExitCode = 5 };
         }
         catch (Exception ex)
         {
             try { await log.WriteAsync("application", "error", "inspection-failed", ex.Message); }
             catch (Exception) { /* A failed required log sink must fail the job, not trigger more logging. */ }
-            return new JobResult(1, request.JobId, "failed", null, ex.Message);
+            return new JobResult(2, request.JobId, "failed", null, ex.Message) { ExitCode = 4 };
         }
     }
 
@@ -81,13 +89,26 @@ internal sealed class InspectionSession : IAsyncDisposable
         await log.WriteAsync("application", "info", "report-published", path);
     }
 
+    public Task RecordActionAsync(string command) => log.WriteAsync("application",
+        command is "status" or "outline.rows" or "help" ? "debug" : "info", "client-action", command, required: false);
+
+    private sealed class ProgressSink(InspectionSession owner) : IProgress<ProgressDto>
+    {
+        public void Report(ProgressDto value)
+        {
+            Volatile.Write(ref owner.progress, value);
+            if (value.Kind != "Progress")
+                owner.log.WriteAsync("media", "info", value.Stage + "-" + value.Kind.ToLowerInvariant(), value.Message).GetAwaiter().GetResult();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         cancellation.Cancel();
-        try { await Completion.WaitAsync(TimeSpan.FromSeconds(5)); }
+        try { await Completion; }
         finally
         {
-            inspector.Dispose();
+            Inspector.Dispose();
             cancellation.Dispose();
             await log.DisposeAsync();
         }

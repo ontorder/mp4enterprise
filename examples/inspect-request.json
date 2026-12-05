@@ -1,14 +1,17 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "jobId": "inspection-001",
   "operation": "inspect",
   "inputPath": "C:\\Media\\input.mp4",
   "resultPath": "C:\\Jobs\\inspection-001.result.json",
+  "bitstream": "light",
+  "failOn": "error",
   "limits": {
-    "maxBoxes": 10000,
-    "maxDepth": 24,
-    "maxHeaderBytes": 1048576,
-    "timeoutSeconds": 60
+    "timeoutSeconds": 900,
+    "maxStateBytes": 1073741824,
+    "maxSamplesPerTrack": 5000000,
+    "maxSamplesPerFile": 8000000,
+    "lightBytesPerTrack": 268435456
   },
   "logging": {
     "destination": "file",

@@ -33,14 +33,28 @@ public sealed record TrackDto(int Ordinal, uint TrackId, string Handler, string 
     long Samples, long DeclaredSamples, ulong Bytes, double DurationSeconds, int AnalyzedSamples,
     IReadOnlyList<FactDto> Facts);
 public sealed record FindingDto(string Key, string RuleId, Severity Severity, FindingBasis Basis, string Message,
-    string Subject, long? Offset, string? FieldPath, long Count);
+    string Subject, long? Offset, string? FieldPath, long Count)
+{
+    public IReadOnlyList<EvidenceDto> Evidence { get; init; } = [];
+}
+public sealed record EvidenceDto(string Name, string Value);
+public sealed record RuleParameterDto(string Name, string Value, string Meaning);
 public sealed record RuleDto(string Id, int Revision, Severity Severity, FindingBasis Basis, string Title,
-    string Explanation, string WhatToCheck, string? Source);
+    string Explanation, string WhatToCheck, string? Source)
+{
+    public IReadOnlyList<RuleParameterDto> Parameters { get; init; } = [];
+}
+public sealed record SampleRangeDto(long First, long Last);
+public sealed record RuleHitsDto(string RuleId, int Track, IReadOnlyList<long> Counts,
+    IReadOnlyList<IReadOnlyList<SampleRangeDto>> Ranges, bool RangesTruncated);
 public sealed record ProducerDto(string Kind, string Name, string Value, string? Detail);
 
 public sealed record InspectionReport(InspectionSummary Summary, InspectionLimits Limits, BitstreamMode Bitstream,
     IReadOnlyList<TrackDto> Tracks, IReadOnlyList<CoverageDto> Coverage, IReadOnlyList<FindingDto> Findings,
-    IReadOnlyList<RuleDto> Rules, IReadOnlyList<ProducerDto> Producer);
+    IReadOnlyList<RuleDto> Rules, IReadOnlyList<ProducerDto> Producer)
+{
+    public IReadOnlyList<RuleHitsDto> RuleHits { get; init; } = [];
+}
 
 public sealed record ProgressDto(string Stage, int Track, string Kind, string Message, double Fraction);
 public sealed record OutlineRowDto(long Index, string Key, int Depth, bool Expandable, bool Expanded,
@@ -52,4 +66,7 @@ public sealed record FieldDto(string Section, int Depth, string Path, string Nam
     long Offset, int Length, int BitStart, int BitLength, bool IsGroup, Severity? Mark, HelpDto? Help);
 public sealed record DetailsDto(string Key, string Title, string Subtitle, string Status, string StatusText,
     int TotalFields, int FirstField, bool Truncated, IReadOnlyList<FieldDto> Fields,
-    IReadOnlyList<FindingDto> Findings, string? Subject, HelpDto? Help);
+    IReadOnlyList<FindingDto> Findings, string? Subject, HelpDto? Help)
+{
+    public long FindingsOmitted { get; init; }
+}

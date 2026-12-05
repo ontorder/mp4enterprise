@@ -130,6 +130,24 @@ public sealed class AvcWalkerTests
     }
 
     [Fact]
+    public void Mmco5ComparisonBoundaryIsReportedAsPartialCoverage()
+    {
+        var sps = new AvcSpsSpec { Log2MaxPocLsb = 4 };
+        var pps = DefaultPps;
+        var run = new AvcTestTrack()
+            .WithEntry(AvcTest.AvcC([sps.Nal()], [pps.Nal()]))
+            .Add(AvcTest.Sample(4, Idr().Nal(sps, pps)), sync: true)
+            .Add(AvcTest.Sample(4, (P(1, 6) with { Mmco = [(5, 0, 0)] }).Nal(sps, pps)))
+            .Run();
+
+        Assert.Equal(CoverageState.Complete, run.Coverage.State);
+        var coverage = Assert.Single(run.Outcome.Coverage, c => c.Scope == "avc-picture-order");
+        Assert.Equal(CoverageState.Partial, coverage.State);
+        Assert.Equal("mmco5-boundary", coverage.Reason);
+        Assert.True(coverage.Degrades);
+    }
+
+    [Fact]
     public void Mmco5ResetsThePocStateOfTheFollowingPictures()
     {
         var sps = new AvcSpsSpec { Log2MaxPocLsb = 4 };

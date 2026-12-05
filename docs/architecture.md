@@ -1,6 +1,11 @@
 # Architecture and data model
 
-Status: architecture roadmap with a bounded phase 1 header inspector implemented.
+Status: architecture roadmap with phase-2 classic-sample/header inspection implemented.
+The running implementation uses `MediaInspection` as the worker-facing DTO facade,
+an internal `MediaSnapshot` as the read-only source of truth, and independent
+parsing/indexing/assessment stages in one Engine project. Navigation and Details
+derive bounded views without changing findings. Engine-to-Contracts references
+are confined to that facade; the GUI never loads the Engine.
 README describes the current executable contract; later capabilities below are
 proposals, not implemented or frozen public APIs.
 Revised 2026-11-01: integration is process-based, not an embedded library API.

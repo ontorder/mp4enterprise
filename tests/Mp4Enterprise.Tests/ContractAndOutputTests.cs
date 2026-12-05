@@ -2,6 +2,9 @@ using System.Text;
 using System.Text.Json;
 using Mp4Enterprise.Contracts;
 using Mp4Enterprise.Hosting;
+using Mp4Enterprise.TestSupport;
+using Mp4Enterprise.Core;
+using Mp4Enterprise.Engine;
 
 namespace Mp4Enterprise.Tests;
 
@@ -22,7 +25,7 @@ public sealed class ContractAndOutputTests
         Assert.Throws<ArgumentException>(() => (request with { InputPath = "in.mp4" }).Validate(true));
         Assert.Throws<ArgumentException>(() => (request with { Operation = "repair" }).Validate(true));
         Assert.Throws<ArgumentException>(() => (request with { ResultPath = request.InputPath }).Validate(true));
-        Assert.Throws<ArgumentException>(() => (request with { SchemaVersion = 2 }).Validate(true));
+        Assert.Throws<ArgumentException>(() => (request with { SchemaVersion = 1 }).Validate(true));
     }
 
     [Fact]
@@ -39,7 +42,7 @@ public sealed class ContractAndOutputTests
     {
         using var files = new TestFiles();
         var path = files.Write("input.mp4", [1, 2, 3]);
-        var result = new JobResult(1, "test", "failed", null, "example");
+        var result = new JobResult(2, "test", "failed", null, "example");
         await Assert.ThrowsAsync<IOException>(() => ResultFile.WriteAsync(path, result, default));
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
         using var cancelled = new CancellationTokenSource();
@@ -58,15 +61,40 @@ public sealed class ContractAndOutputTests
     {
         using var files = new TestFiles();
         var destination = files.PathFor("race.json");
-        var result = new JobResult(1, "test", "failed", null, null);
+        var result = new JobResult(2, "test", "failed", null, null);
         async Task<bool> Publish()
         {
             try { await ResultFile.WriteAsync(destination, result, default); return true; }
             catch (IOException) { return false; }
         }
+
         var outcomes = await Task.WhenAll(Publish(), Publish());
         Assert.Single(outcomes, x => x);
         Assert.Single(Directory.GetFiles(files.DirectoryPath));
+    }
+
+    [Fact]
+    public async Task Oversized_report_is_streamed_to_a_cap_and_leaves_no_partial_file()
+    {
+        using var files = new TestFiles();
+        using var inspector = new MediaInspection(files.Write("input.mp4", TestFiles.FixtureBytes("avc_aac_bframes.mp4")));
+        var report = inspector.Analyze(new(), BitstreamMode.Off);
+        var example = new FindingDto("fnd:0", "test.example", Severity.Info, FindingBasis.Heuristic,
+            new string('x', 1024), "file", null, null, 1);
+        var oversized = report with { Findings = Enumerable.Repeat(example, 70_000).ToArray() };
+        var output = files.PathFor("large.json");
+        var result = new JobResult(2, "large", "completed", oversized, null);
+        var error = await Assert.ThrowsAsync<IOException>(() => ResultFile.WriteAsync(output, result, default));
+        Assert.Contains("size limit", error.Message);
+        Assert.Single(Directory.GetFiles(files.DirectoryPath));
+    }
+
+    [Fact]
+    public void Schema_two_failure_result_has_stable_json()
+    {
+        var result = new JobResult(2, "job", "failed", null, "example") { ExitCode = 4 };
+        Assert.Equal("""{"schemaVersion":2,"jobId":"job","status":"failed","inspection":null,"error":"example","exitCode":4}""",
+            JsonSerializer.Serialize(result, WireJson.Options));
     }
 
     [Fact]

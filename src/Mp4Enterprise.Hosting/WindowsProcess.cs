@@ -43,7 +43,11 @@ public static class WindowsProcess
         finally { LocalFree(descriptor); }
     }
 
-    public static SafeFileHandle CreateKillOnCloseJob(Process process)
+    public static SafeFileHandle CreateKillOnCloseJob(Process process) => CreateLimitedJob(process, true);
+
+    public static SafeFileHandle CreateMemoryLimitedJob(Process process) => CreateLimitedJob(process, false);
+
+    private static SafeFileHandle CreateLimitedJob(Process process, bool killOnClose)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
             throw new PlatformNotSupportedException("Worker ownership requires Windows x64.");
@@ -53,7 +57,8 @@ public static class WindowsProcess
         try
         {
             Marshal.Copy(new byte[144], 0, information, 144);
-            Marshal.WriteInt32(information, 16, 0x2000); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, x64 layout.
+            Marshal.WriteInt32(information, 16, (killOnClose ? 0x2000 : 0) | 0x100);
+            Marshal.WriteInt64(information, 112, 3L << 30);
             if (!SetInformationJobObject(job, 9, information, 144) || !AssignProcessToJobObject(job, process.Handle))
                 throw new Win32Exception();
             return job;

@@ -1,11 +1,13 @@
 # Implementation slices and release gates
 
 Status: dependency backlog after initial research and specialist review, not a
-calendar estimate. The bounded S01 implementation is now available; see README
-for supported behavior, commands and limitations. Later slices remain planned.
+calendar estimate. Phase 2 now implements classic sample indexing/timing,
+field explanations, container/AVC-header/AAC-config checks, color-declaration
+cross-checking and virtual worker-backed inspection. See README for the exact
+scope, schema-2 process contract and bounds; later recovery/decoding slices remain planned.
 S00 has a framework-dependent package and current-host smoke checks, but Windows
 10 22H2 x64 target qualification and RDP/resource measurements remain pending.
-Revised 2026-11-01 for process-only integration, logging and decoded color checks.
+Updated 2026-12-05 for phase-2 implementation and the .NET 11 runtime decision.
 
 ## 1. Decisions and stop points
 
@@ -33,8 +35,10 @@ distinguish application compatibility from Microsoft's edition-specific support.
 
 ## 2. First useful release
 
-Implementation note: phase 1 is the bounded layout/worker/UI slice, not all of
-R0 (which still requires S02-S07). It uses in-memory capped header observations,
+Implementation note: phase 2 adds supported S02/S04-S07 and S10 subsets; S03
+uses the bounded packed in-memory index, not a SQLite backend. This is not a
+claim that every planned acceptance criterion is complete (notably Win10/RDP
+qualification, external decoder coverage, and fragmented samples). It uses
 a single published result revision and virtual page queries. Shared technical
 logging/pipe/process/export helpers live in `Hosting`; optional tool adapters
 have not been created. Runtime behavior and current deviations are in README.
@@ -217,7 +221,7 @@ dependencies; optimize measured repaint and frame-transfer behavior first.
 Three independent initial reviews were reconciled into the documents, then all
 three specialists reviewed the written plan in a second round. They assess a
 proposal, not working code.
-That review predates the 2026-11-01 process/logging/color revisions; those changes
+That historical review predates the 2026-11-01 process/logging/color revisions; those changes
 are not represented as specialist-reviewed or executable validation.
 
 | Reviewer | Main challenge | Applied design response |
@@ -246,15 +250,20 @@ export safety and partial coverage; non-waivable safety; candidate continuity
 through publication; conditional fragmented-writer gates; a defined conservative
 AVC salvage subset; and primary-source NVENC/libx264 research.
 
-The reviewers support bounded S00/S01 development with those conditions. This is
-not approval of unimplemented repair algorithms or conformance certification.
-Exact Windows 10 qualification and all executable acceptance evidence remain
-future work.
+The plan reviewers supported bounded S00/S01 development with those conditions.
+On 2026-12-05, the MPEG/streaming, skeptical QA and DDD/VSA reviewers also examined
+the phase-2 implementation. Follow-up fixes enforce streaming report-size limits,
+clear/reload uncached GUI selections, and await analysis before releasing its source
+and log. MMCO 5 POC-reset comparison boundaries now have explicit partial coverage;
+this is not a claim of full decoder validation. Automated engine, process and
+desktop checks exercise the implemented scope, not unimplemented recovery.
+Windows 10 qualification and RDP/long-session measurements remain outstanding.
 
 ## 8. Next implementation boundary
 
-After confirming the Windows 10 build and resolving the runtime spike, implement
-S01 only: open a stable file in an isolated worker, inspect bounded box layout,
-show evidence and partial coverage in WinForms, export a small report, and exercise
-the same process contract from a headless caller with shared logging. Review
-that actual vertical slice before expanding the sample model or starting any writer.
+The phase-2 read-only classic-sample/header slice is implemented. Qualify it on
+representative uploaded media and resolve the Windows/runtime release target
+before claiming deployment compatibility. Fragmented sample inspection (S08)
+and isolated decode validation (S09) remain separate next slices; neither is
+silently covered by the current header checks. Do not start a repair writer
+without its preservation evaluator, candidate validation and publication gates.

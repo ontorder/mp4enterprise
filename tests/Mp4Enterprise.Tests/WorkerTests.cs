@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Mp4Enterprise.Contracts;
 using Mp4Enterprise.Hosting;
+using Mp4Enterprise.TestSupport;
 
 namespace Mp4Enterprise.Tests;
 
@@ -18,7 +19,8 @@ public sealed class WorkerTests
     public async Task WindowlessBatchProducesSameStructuredResultsAndLogs(string destination)
     {
         using var files = new TestFiles();
-        var source = files.Write("input with spaces \u00e8.mp4", TestFiles.Join(TestFiles.Ftyp(), TestFiles.Box("mdat", [1, 2, 3])));
+        var original = TestFiles.FixtureBytes("avc_aac_bframes.mp4");
+        var source = files.Write("input with spaces \u00e8.mp4", original);
         var request = new InspectionRequest
         {
             JobId = "batch-test",
@@ -32,13 +34,14 @@ public sealed class WorkerTests
         Assert.Empty(stderr);
         var result = WireJson.Read<JobResult>(File.ReadAllBytes(request.ResultPath));
         Assert.Equal("completed", result.Status);
-        Assert.Equal(2, result.Inspection!.Summary.BoxCount);
+        Assert.Equal(2, result.Inspection!.Summary.TrackCount);
+        Assert.All(result.Inspection.Tracks, t => Assert.True(t.AnalyzedSamples > 0));
         var events = destination == "file" ? File.ReadAllText(request.Logging.Path!) : stdout;
         var records = events.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(line => WireJson.Read<LogEvent>(Encoding.UTF8.GetBytes(line))).ToArray();
         Assert.Contains(records, e => e.Code == "initialization-completed");
         Assert.Contains(records, e => e.Code == "report-published");
-        Assert.Equal(TestFiles.Join(TestFiles.Ftyp(), TestFiles.Box("mdat", [1, 2, 3])), File.ReadAllBytes(source));
+        Assert.Equal(original, File.ReadAllBytes(source));
         if (destination == "file") Assert.Empty(stdout);
     }
 
@@ -103,7 +106,7 @@ public sealed class WorkerTests
         var source = files.Write("input.mp4", TestFiles.Join(TestFiles.Ftyp(),
             TestFiles.Box("moov", TestFiles.Box("trak")), TestFiles.Box("mdat")));
         await using var worker = await WorkerClient.StartAsync(Executable, default);
-        var start = await worker.SendAsync(Command("inspect") with
+        var start = await worker.SendAsync(Command("open") with
         {
             Job = new() { JobId = "interactive", InputPath = source, Logging = new() { Path = files.PathFor("events.jsonl") } }
         });
@@ -112,13 +115,25 @@ public sealed class WorkerTests
         Assert.NotNull(status.Summary);
         var revision = status.Summary.RevisionId;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            worker.SendAsync(Command("page") with { RevisionId = "stale" }));
-        var page = await worker.SendAsync(Command("page") with { RevisionId = revision, Offset = 1, Count = 2 });
-        Assert.Equal(["moov", "trak"], page.Boxes!.Select(b => b.Type));
+            worker.SendAsync(Command("outline.open") with { RevisionId = "stale" }));
+        var page = await worker.SendAsync(Command("outline.open") with { RevisionId = revision, View = "boxes" });
+        Assert.Contains(page.Outline!.Rows, row => row.Label.Contains("moov", StringComparison.Ordinal));
+        var expanded = await worker.SendAsync(Command("outline.toggle") with
+        {
+            RevisionId = revision,
+            View = "boxes",
+            ViewVersion = page.Outline.Version,
+            Key = "box:1"
+        });
+        Assert.Contains(expanded.Outline!.Rows, row => row.Label.Contains("trak", StringComparison.Ordinal));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => worker.SendAsync(Command("outline.rows") with
+        { RevisionId = revision, View = "boxes", ViewVersion = page.Outline.Version }));
+        var detail = await worker.SendAsync(Command("details") with { RevisionId = revision, Key = "box:1" });
+        Assert.Equal("Ok", detail.Details!.Status);
         var destination = files.PathFor("result.json");
-        await worker.SendAsync(Command("export") with { RevisionId = revision, OutputPath = destination });
+        await worker.SendAsync(Command("report.export") with { RevisionId = revision, OutputPath = destination });
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            worker.SendAsync(Command("export") with { RevisionId = revision, OutputPath = destination }));
+            worker.SendAsync(Command("report.export") with { RevisionId = revision, OutputPath = destination }));
         Assert.Equal(revision, (await worker.SendAsync(Command("status"))).Summary!.RevisionId);
         Assert.Throws<IOException>(() => File.OpenWrite(source).Dispose());
         await worker.DisposeAsync();
@@ -134,13 +149,13 @@ public sealed class WorkerTests
         var worker = await WorkerClient.StartAsync(Executable, default);
         try
         {
-            await worker.SendAsync(Command("inspect") with
+            await worker.SendAsync(Command("open") with
             {
                 Job = new()
                 {
                     JobId = "cancel",
                     InputPath = source,
-                    Limits = new() { MaxBoxes = 50_000 },
+                    Limits = new() { MaxReadBytes = 200_000 },
                     Logging = new() { Path = files.PathFor("events.jsonl") }
                 }
             });

@@ -578,6 +578,17 @@ internal sealed partial class AvcTrackScanner
                     : "sampled");
             coverage = new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Partial, reason) { Detail = detail };
         }
+        if (totals.Mmco5Samples > 0)
+        {
+            return new TrackAnalysisOutcome(analysis,
+            [
+                coverage,
+                new CoverageEntry(Stage, track.Ordinal, "avc-picture-order", CoverageState.Partial, "mmco5-boundary")
+                {
+                    Detail = $"{totals.Mmco5Samples:N0} MMCO 5 reset picture(s) were excluded from POC/CTS order comparisons; their slice headers and reset POC were still inspected."
+                }
+            ]);
+        }
         return new TrackAnalysisOutcome(analysis, [coverage]);
     }
 

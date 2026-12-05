@@ -1,5 +1,4 @@
 using Mp4Enterprise.Contracts;
-using Mp4Enterprise.Core;
 using Mp4Enterprise.Hosting;
 
 namespace Mp4Enterprise.WinForms;
@@ -9,70 +8,96 @@ internal sealed class MainForm : Form
     private readonly Button open = new() { Text = "Open...", AutoSize = true };
     private readonly Button cancel = new() { Text = "Cancel", Enabled = false, AutoSize = true };
     private readonly Button export = new() { Text = "Export report...", Enabled = false, AutoSize = true };
-    private readonly Label status = new() { AutoSize = true, Text = "Read-only box-header inspection. No repair or playback validation." };
+    private readonly ComboBox view = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Enabled = false };
+    private readonly Label status = new() { AutoSize = true, Text = "Read-only MP4 sample/header analysis. No decoding or repair." };
     private readonly Label logs = new() { AutoSize = true };
-    private readonly ListView boxes = new() { Dock = DockStyle.Fill, View = View.Details, VirtualMode = true, FullRowSelect = true, HideSelection = false };
-    private readonly TextBox details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both };
-    private readonly TextBox findings = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
-    private readonly Dictionary<int, BoxHeader[]> pages = new();
-    private readonly HashSet<int> pendingPages = new();
+    private readonly ListView outline = new() { Dock = DockStyle.Fill, View = View.Details, VirtualMode = true, FullRowSelect = true, HideSelection = false };
+    private readonly ListView fields = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false };
+    private readonly TextBox explanation = new() { Dock = DockStyle.Bottom, Height = 90, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
+    private readonly Label selectedTitle = new() { AutoSize = true };
+    private readonly Button previous = new() { Text = "Previous fields", AutoSize = true, Enabled = false };
+    private readonly Button next = new() { Text = "More fields", AutoSize = true, Enabled = false };
+    private readonly Button subject = new() { Text = "Go to finding subject", AutoSize = true, Enabled = false };
+    private readonly NumericUpDown tableStart = new() { Maximum = 100_000_000, Width = 100 };
+    private readonly Button tableGo = new() { Text = "Table from row", AutoSize = true };
+    private readonly Dictionary<int, OutlineRowDto[]> pages = new();
+    private readonly HashSet<int> pendingPages = [];
     private readonly System.Windows.Forms.Timer poll = new() { Interval = 500 };
     private readonly CancellationTokenSource lifetime = new();
     private WorkerClient? worker;
     private InspectionSummary? summary;
     private EventLog? guiLog;
     private string? logFolder;
-    private bool polling;
-    private bool closing;
-    private int generation;
+    private OutlinePageDto? outlineState;
+    private DetailsDto? details;
+    private string activeView = "media";
+    private bool polling, closing, changingView;
+    private int generation, selectionGeneration;
     private const int PageSize = 100;
 
     public MainForm(string? initialPath = null)
     {
-        Text = "MP4 Enterprise - Structure Inspector";
-        Width = 1100;
-        Height = 750;
-        MinimumSize = new Size(800, 550);
+        Text = "MP4 Enterprise - Media Inspector";
+        Width = 1200;
+        Height = 820;
+        MinimumSize = new Size(850, 600);
         BackColor = SystemColors.Control;
+        view.Items.AddRange(["media", "gop", "boxes", "findings"]);
+        view.SelectedIndex = 0;
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6) };
-        toolbar.Controls.AddRange([open, cancel, export]);
+        toolbar.Controls.AddRange([open, cancel, export, view]);
         var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, Padding = new Padding(6) };
         header.Controls.AddRange([status, logs]);
-        foreach (var (name, width) in new[] { ("Box / hierarchy", 230), ("Offset", 130), ("Declared bytes", 130), ("Available bytes", 130), ("Disposition", 180) })
-            boxes.Columns.Add(name, width);
-        var tabs = new TabControl { Dock = DockStyle.Fill };
-        var evidenceTab = new TabPage("Selected header / explanation");
-        var findingsTab = new TabPage("Findings / coverage");
-        evidenceTab.Controls.Add(details);
-        findingsTab.Controls.Add(findings);
-        tabs.TabPages.AddRange([evidenceTab, findingsTab]);
+        foreach (var (name, width) in new[] { ("Hierarchy (double-click to expand)", 300), ("Time", 130), ("Offset", 130), ("Bytes", 110), ("Information", 430) })
+            outline.Columns.Add(name, width);
+        foreach (var (name, width) in new[] { ("Field", 300), ("Value", 220), ("Meaning", 550) })
+            fields.Columns.Add(name, width);
+        var detailTools = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+        detailTools.Controls.AddRange([previous, next, subject, tableGo, tableStart, selectedTitle]);
+        var lower = new Panel { Dock = DockStyle.Fill };
+        lower.Controls.Add(fields);
+        lower.Controls.Add(explanation);
+        lower.Controls.Add(detailTools);
         var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
-        split.Panel1.Controls.Add(boxes);
-        split.Panel2.Controls.Add(tabs);
+        split.Panel1.Controls.Add(outline);
+        split.Panel2.Controls.Add(lower);
         Controls.Add(split);
         Controls.Add(header);
         Controls.Add(toolbar);
         Shown += async (_, _) =>
         {
-            split.SplitterDistance = Math.Max(150, split.Height * 2 / 3);
+            split.SplitterDistance = Math.Max(150, split.Height / 2);
             await GuardAsync(InitializeLogAsync);
             if (initialPath is not null) await GuardAsync(() => InspectPathAsync(Path.GetFullPath(initialPath)));
         };
         open.Click += async (_, _) => await GuardAsync(OpenAsync);
         cancel.Click += async (_, _) => await GuardAsync(async () =>
         {
-            if (worker is not null)
-            {
-                await LogAsync("cancel-clicked", "Cancellation requested.");
-                await worker.SendAsync(Request("cancel"), lifetime.Token);
-                cancel.Enabled = false;
-                status.Text = "Cancelling; waiting for a pinned partial result...";
-            }
+            if (worker is null) return;
+            await LogAsync("cancel-clicked", "Cancellation requested.");
+            await worker.SendAsync(Request("cancel"), lifetime.Token);
+            cancel.Enabled = false;
+            status.Text = "Cancelling...";
         });
         export.Click += async (_, _) => await GuardAsync(ExportAsync);
+        view.SelectedIndexChanged += async (_, _) =>
+        {
+            if (!changingView && summary is not null)
+                await GuardAsync(() => OpenViewAsync(view.SelectedItem?.ToString() ?? "media"));
+        };
         poll.Tick += async (_, _) => await PollAsync();
-        boxes.RetrieveVirtualItem += RetrieveItem;
-        boxes.SelectedIndexChanged += (_, _) => ShowSelection();
+        outline.RetrieveVirtualItem += RetrieveItem;
+        outline.SelectedIndexChanged += async (_, _) => await GuardAsync(ShowSelectionAsync);
+        outline.DoubleClick += async (_, _) => await GuardAsync(ToggleAsync);
+        outline.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { e.Handled = true; await GuardAsync(ToggleAsync); }
+        };
+        fields.SelectedIndexChanged += (_, _) => ShowFieldHelp();
+        previous.Click += async (_, _) => await GuardAsync(() => LoadDetailsAsync(details?.Key, Math.Max(0, (details?.FirstField ?? 0) - 200)));
+        next.Click += async (_, _) => await GuardAsync(() => LoadDetailsAsync(details?.Key, (details?.FirstField ?? 0) + (details?.Fields.Count ?? 0)));
+        tableGo.Click += async (_, _) => await GuardAsync(() => LoadDetailsAsync(details?.Key, 0));
+        subject.Click += async (_, _) => await GuardAsync(LocateSubjectAsync);
         FormClosing += OnClosing;
     }
 
@@ -82,46 +107,40 @@ internal sealed class MainForm : Form
         Directory.CreateDirectory(logFolder);
         var path = Path.Combine(logFolder, $"gui-{Guid.NewGuid():N}.jsonl");
         guiLog = new EventLog(new LogOptions { Path = path }, "gui");
-        await LogAsync("gui-initialized", "Read-only inspection UI initialized.");
+        await LogAsync("gui-initialized", "Read-only media inspection UI initialized.");
         logs.Text = $"GUI log: {path}";
     }
 
     private async Task OpenAsync()
     {
-        if (guiLog is null || logFolder is null) throw new InvalidOperationException("Logging could not be initialized.");
-        using var dialog = new OpenFileDialog { Filter = "MP4 / MOV files|*.mp4;*.mov;*.m4v|All files|*.*", CheckFileExists = true };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        await InspectPathAsync(dialog.FileName);
+        using var dialog = new OpenFileDialog { Filter = "MP4 / MOV files|*.mp4;*.mov;*.m4v;*.m4a|All files|*.*", CheckFileExists = true };
+        if (dialog.ShowDialog(this) == DialogResult.OK) await InspectPathAsync(dialog.FileName);
     }
 
     private async Task InspectPathAsync(string path)
     {
         if (guiLog is null || logFolder is null) throw new InvalidOperationException("Logging could not be initialized.");
         open.Enabled = false;
+        view.Enabled = export.Enabled = false;
         poll.Stop();
         generation++;
+        selectionGeneration++;
         if (worker is not null) { await worker.DisposeAsync(); worker = null; }
-        pages.Clear();
-        pendingPages.Clear();
+        ClearRows();
+        fields.Items.Clear();
+        explanation.Clear();
         summary = null;
-        boxes.VirtualListSize = 0;
-        details.Clear();
-        findings.Clear();
-        export.Enabled = false;
+        details = null;
+        outlineState = null;
         await LogAsync("open-requested", path);
         var jobId = Guid.NewGuid().ToString("N");
         var logPath = Path.Combine(logFolder, $"{jobId}.jsonl");
         worker = await WorkerClient.StartAsync(Path.Combine(AppContext.BaseDirectory, "worker", "Mp4Enterprise.Worker.exe"), lifetime.Token);
-        await worker.SendAsync(Request("inspect") with
+        await worker.SendAsync(Request("open") with
         {
-            Job = new InspectionRequest
-            {
-                JobId = jobId,
-                InputPath = path,
-                Logging = new LogOptions { Path = logPath }
-            }
+            Job = new InspectionRequest { JobId = jobId, InputPath = path, Logging = new LogOptions { Path = logPath } }
         }, lifetime.Token);
-        status.Text = "Inspecting headers. Payloads are not being validated.";
+        status.Text = "Analyzing container, timing and compressed headers...";
         logs.Text = $"Worker log: {logPath}";
         cancel.Enabled = true;
         poll.Start();
@@ -136,82 +155,188 @@ internal sealed class MainForm : Form
             await GuardAsync(async () =>
             {
                 var response = await worker.SendAsync(Request("status"), lifetime.Token);
-                if (response.Status == "running") return;
+                if (response.Status == "running")
+                {
+                    if (response.Progress is { } p) status.Text = $"{p.Stage}: {p.Message} {p.Fraction:P0}";
+                    return;
+                }
                 poll.Stop();
                 cancel.Enabled = false;
                 open.Enabled = true;
                 summary = response.Summary;
-                if (summary is null) throw new IOException(response.Error ?? "Worker produced no inspection result.");
-                status.Text = $"{summary.State}: {summary.StopReason} | {summary.BoxCount:N0} headers | {summary.FileSize:N0} bytes";
-                findings.Text = summary.Scope + Environment.NewLine + summary.FormatEvidence + Environment.NewLine +
-                    string.Join(Environment.NewLine, (response.Findings ?? []).Select(f => $"{f.RuleId} @ {f.Offset}: {f.Message}"));
-                boxes.VirtualListSize = summary.BoxCount;
-                export.Enabled = true;
-                if (summary.BoxCount > 0) await LoadPageAsync(0, generation);
+                if (summary is null) { status.Text = response.Error ?? response.Status; return; }
+                status.Text = $"{summary.State}: {summary.BoxCount:N0} boxes | {summary.SampleCount:N0} samples | " +
+                    $"{summary.Errors:N0} errors, {summary.Warnings:N0} warnings. Coverage and limitations: select the file.";
+                view.Enabled = export.Enabled = true;
+                await OpenViewAsync(activeView);
+                await LoadDetailsAsync("file", 0);
             });
         }
         finally { polling = false; }
     }
 
+    private async Task OpenViewAsync(string name)
+    {
+        if (worker is null || summary is null) return;
+        generation++;
+        activeView = name;
+        ClearRows();
+        outlineState = null;
+        var response = await worker.SendAsync(Query("outline.open"), lifetime.Token);
+        if (response.Outline is { } page) ApplyPage(page);
+        await LogAsync("view-opened", name);
+    }
+
+    private void ClearRows()
+    {
+        outline.VirtualListSize = 0;
+        pages.Clear();
+        pendingPages.Clear();
+        ClearDetails();
+    }
+
+    private void ApplyPage(OutlinePageDto page)
+    {
+        if (outlineState?.Version != page.Version) ClearRows();
+        outlineState = page;
+        if (pages.Count >= 8) pages.Remove(pages.Keys.First());
+        if (page.Rows.Count > 0) pages[(int)(page.FirstRow / PageSize)] = page.Rows.ToArray();
+        outline.VirtualListSize = (int)Math.Min(int.MaxValue, page.TotalRows);
+        outline.Invalidate();
+    }
+
     private void RetrieveItem(object? sender, RetrieveVirtualItemEventArgs e)
     {
-        var page = e.ItemIndex / PageSize;
-        if (pages.TryGetValue(page, out var rows) && e.ItemIndex % PageSize < rows.Length)
+        if (RowAt(e.ItemIndex) is { } row)
         {
-            var box = rows[e.ItemIndex % PageSize];
-            e.Item = new ListViewItem([new string(' ', box.Depth * 2) + box.Type,
-                box.Offset.ToString("N0"), box.ExtendsToEnd ? "to file EOF" : box.DeclaredSize.ToString("N0"),
-                box.AvailableSize.ToString("N0"), box.Disposition]);
+            var prefix = new string(' ', row.Depth * 2) + (row.Expandable ? row.Expanded ? "- " : "+ " : "  ");
+            e.Item = new ListViewItem([prefix + row.Label, row.Time, row.Offset, row.Size,
+                (row.Mark is { } mark ? mark + ": " : "") + row.Info]);
         }
         else
         {
             e.Item = new ListViewItem(["Loading...", "", "", "", ""]);
+            var page = e.ItemIndex / PageSize;
             if (pendingPages.Add(page))
             {
-                var requestedGeneration = generation;
-                BeginInvoke((Action)(async () => await LoadPageAsync(page, requestedGeneration)));
+                var expected = generation;
+                BeginInvoke((Action)(async () => await LoadPageAsync(page, expected)));
             }
         }
     }
 
-    private async Task LoadPageAsync(int page, int requestedGeneration)
+    private OutlineRowDto? RowAt(int index) => pages.TryGetValue(index / PageSize, out var rows)
+        && index % PageSize < rows.Length ? rows[index % PageSize] : null;
+
+    private async Task LoadPageAsync(int page, int expected)
     {
         try
         {
-            if (worker is null || summary is null || closing || generation != requestedGeneration) return;
-            var revision = summary.RevisionId;
-            var response = await worker.SendAsync(Request("page") with
+            if (worker is null || summary is null || outlineState is null || closing || generation != expected) return;
+            var version = outlineState.Version;
+            var response = await worker.SendAsync(Query("outline.rows") with { Offset = (long)page * PageSize }, lifetime.Token);
+            if (closing || generation != expected || outlineState?.Version != version) return;
+            if (response.Outline is { } rows)
             {
-                RevisionId = revision,
-                Offset = page * PageSize,
-                Count = PageSize
-            }, lifetime.Token);
-            if (closing || generation != requestedGeneration || summary?.RevisionId != revision) return;
-            if (pages.Count >= 8) pages.Remove(pages.Keys.First());
-            pages[page] = response.Boxes?.ToArray() ?? [];
-            var start = page * PageSize;
-            if (start < boxes.VirtualListSize)
-                boxes.RedrawItems(start, Math.Min(start + PageSize, boxes.VirtualListSize) - 1, false);
-            ShowSelection();
+                ApplyPage(rows);
+                await ShowSelectionAsync();
+            }
         }
-        catch (Exception ex) { if (!closing && generation == requestedGeneration) ShowError(ex); }
-        finally { if (generation == requestedGeneration) pendingPages.Remove(page); }
+        catch (Exception ex) { if (!closing && generation == expected) ShowError(ex); }
+        finally { if (generation == expected) pendingPages.Remove(page); }
     }
 
-    private void ShowSelection()
+    private async Task ShowSelectionAsync()
     {
-        if (boxes.SelectedIndices.Count == 0) return;
-        var index = boxes.SelectedIndices[0];
-        if (!pages.TryGetValue(index / PageSize, out var rows) || index % PageSize >= rows.Length) return;
-        var item = rows[index % PageSize];
-        details.Text = $"Box #{item.Index}; parent: {item.ParentIndex?.ToString() ?? "(file)"}\r\n" +
-            $"Type: {item.Type} (raw FourCC: {item.TypeHex})\r\n" +
-            $"Offset: {item.Offset} (0x{item.Offset:X}); header: {item.HeaderSize} bytes\r\n" +
-            $"Declared size: {item.DeclaredSize}; available extent: {item.AvailableSize}\r\n" +
-            $"Disposition: {item.Disposition}\r\nHeader bytes: {item.HeaderHex}\r\n\r\n" +
-            "Sizes include the header. Size 1 uses an extended 64-bit size; size 0 extends to file EOF.\r\n" +
-            "Only known structural containers are descended. Opaque payloads and sample tables are not validated.\r\n" +
-            $"Evidence revision: {summary?.RevisionId}";
+        if (outline.SelectedIndices.Count == 0) { ClearDetails(); return; }
+        var row = RowAt(outline.SelectedIndices[0]);
+        if (row is null) { ClearDetails(); return; }
+        tableStart.Value = 0;
+        await LoadDetailsAsync(row.Key, 0);
+    }
+
+    private void ClearDetails()
+    {
+        selectionGeneration++;
+        details = null;
+        fields.Items.Clear();
+        explanation.Clear();
+        selectedTitle.Text = "";
+        previous.Enabled = next.Enabled = subject.Enabled = false;
+    }
+
+    private async Task ToggleAsync()
+    {
+        if (worker is null || outline.SelectedIndices.Count == 0) return;
+        var row = RowAt(outline.SelectedIndices[0]);
+        if (row is null || !row.Expandable) return;
+        var response = await worker.SendAsync(Query("outline.toggle") with
+        {
+            Key = row.Key,
+            Offset = row.Index / PageSize * PageSize
+        }, lifetime.Token);
+        generation++;
+        if (response.Outline is { } page) ApplyPage(page);
+        await ShowSelectionAsync();
+    }
+
+    private async Task LoadDetailsAsync(string? key, int offset)
+    {
+        if (worker is null || summary is null || key is null) return;
+        var expected = ++selectionGeneration;
+        var response = await worker.SendAsync(Query("details") with
+        {
+            Key = key,
+            Offset = (long)tableStart.Value,
+            FieldOffset = offset,
+            Count = 200
+        }, lifetime.Token);
+        if (closing || expected != selectionGeneration || response.Details is not { } page) return;
+        details = page;
+        fields.BeginUpdate();
+        try
+        {
+            fields.Items.Clear();
+            foreach (var field in page.Fields)
+                fields.Items.Add(new ListViewItem([new string(' ', Math.Min(64, field.Depth) * 2) + field.Name,
+                    field.Value, (field.Mark is { } mark ? mark + ": " : "") + field.Meaning])
+                { Tag = field });
+        }
+        finally { fields.EndUpdate(); }
+        selectedTitle.Text = $"{page.Title} ({page.Key}, {page.Status}); fields {page.FirstField + 1}-{page.FirstField + page.Fields.Count}/{page.TotalFields}";
+        previous.Enabled = page.FirstField > 0;
+        next.Enabled = page.FirstField + page.Fields.Count < page.TotalFields;
+        subject.Enabled = page.Subject is not null;
+        explanation.Text = page.StatusText + Environment.NewLine + page.Help?.Summary + Environment.NewLine + page.Help?.Detail;
+        if (page.FindingsOmitted > 0)
+            explanation.AppendText($"{Environment.NewLine}{page.FindingsOmitted:N0} related finding examples omitted from this page; use the Findings view or exported report.");
+    }
+
+    private void ShowFieldHelp()
+    {
+        if (fields.SelectedItems.Count == 0 || fields.SelectedItems[0].Tag is not FieldDto field) return;
+        explanation.Text = $"{field.Path} | offset {field.Offset}; {field.Length} bytes; bits {field.BitStart}:{field.BitLength}\r\n" +
+            field.Meaning + "\r\n" + field.Help?.Summary + "\r\n" + field.Help?.Detail + "\r\n" + field.Help?.Source;
+    }
+
+    private async Task LocateSubjectAsync()
+    {
+        if (worker is null || details?.Subject is not { } key) return;
+        var destination = key.StartsWith("box:", StringComparison.Ordinal) || key.StartsWith("gap:", StringComparison.Ordinal) ? "boxes" : "media";
+        changingView = true;
+        try { view.SelectedItem = destination; }
+        finally { changingView = false; }
+        await OpenViewAsync(destination);
+        var response = await worker.SendAsync(Query("outline.locate") with { Key = key }, lifetime.Token);
+        generation++;
+        if (response.Outline is not { } page) return;
+        ApplyPage(page);
+        if (page.SelectedRow >= 0 && page.SelectedRow < outline.VirtualListSize)
+        {
+            outline.SelectedIndices.Clear();
+            outline.SelectedIndices.Add((int)page.SelectedRow);
+            outline.EnsureVisible((int)page.SelectedRow);
+        }
     }
 
     private async Task ExportAsync()
@@ -220,11 +345,18 @@ internal sealed class MainForm : Form
         using var dialog = new SaveFileDialog { Filter = "JSON report|*.json", FileName = "inspection.json", OverwritePrompt = false };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         await LogAsync("export-requested", dialog.FileName);
-        await worker.SendAsync(Request("export") with { OutputPath = dialog.FileName, RevisionId = summary.RevisionId }, lifetime.Token);
+        await worker.SendAsync(Query("report.export") with { OutputPath = dialog.FileName }, lifetime.Token);
         status.Text = $"Report saved: {dialog.FileName}";
     }
 
     private static WorkerRequest Request(string command) => new() { RequestId = Guid.NewGuid().ToString("N"), Command = command };
+    private WorkerRequest Query(string command) => Request(command) with
+    {
+        RevisionId = summary?.RevisionId,
+        View = activeView,
+        ViewVersion = outlineState?.Version ?? 0,
+        Count = PageSize
+    };
     private Task LogAsync(string code, string message) => guiLog?.WriteAsync("application", "info", code, message) ?? Task.CompletedTask;
 
     private async Task GuardAsync(Func<Task> action)
@@ -232,12 +364,10 @@ internal sealed class MainForm : Form
         try { await action(); }
         catch (Exception ex)
         {
-            if (!closing)
-            {
-                ShowError(ex);
-                try { if (guiLog is not null) await guiLog.WriteAsync("application", "error", "ui-operation-failed", ex.Message); }
-                catch (Exception) { logs.Text = "Logging failed. No further work should be started."; open.Enabled = false; }
-            }
+            if (closing) return;
+            ShowError(ex);
+            try { if (guiLog is not null) await guiLog.WriteAsync("application", "error", "ui-operation-failed", ex.Message); }
+            catch (Exception) { logs.Text = "Logging failed. No further work should be started."; open.Enabled = false; }
         }
     }
 

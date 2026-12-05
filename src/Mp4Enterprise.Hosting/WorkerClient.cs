@@ -49,6 +49,8 @@ public sealed class WorkerClient : IAsyncDisposable
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             await pipe.ConnectAsync(timeout.Token);
+            var hello = await client.SendAsync(new WorkerRequest { RequestId = Guid.NewGuid().ToString("N"), Command = "hello" }, timeout.Token);
+            if (hello.Status != "ready") throw new IOException("Worker handshake failed.");
             return client;
         }
         catch
@@ -77,7 +79,7 @@ public sealed class WorkerClient : IAsyncDisposable
             {
                 await PipeProtocol.WriteAsync(pipe, request, timeout.Token);
                 var response = await PipeProtocol.ReadAsync<WorkerResponse>(pipe, timeout.Token);
-                if (response.SchemaVersion != 1 || response.RequestId != request.RequestId)
+                if (response.SchemaVersion != 2 || response.RequestId != request.RequestId)
                     throw new IOException("Worker protocol identity mismatch.");
                 if (response.Status == "error") throw new InvalidOperationException(response.Error);
                 return response;

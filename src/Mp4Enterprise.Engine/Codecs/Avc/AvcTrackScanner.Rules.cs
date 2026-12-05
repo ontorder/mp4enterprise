@@ -156,7 +156,7 @@ internal sealed partial class AvcTrackScanner
     {
         if ((pic & AvcPicFlags.Mmco5) != 0)
         {
-            // Memory management operation 5 restarts picture order counting after this picture, whose own value still belongs to the old numbering.
+            // MMCO 5 also adjusts this picture's POC; exclude the reset picture from comparisons across numbering epochs.
             FlushBlock();
             reorderCount = 0;
             return;

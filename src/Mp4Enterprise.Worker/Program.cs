@@ -14,6 +14,8 @@ internal static class Program
         {
             if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
                 throw new PlatformNotSupportedException("Windows x64 is required.");
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            using var memoryLimit = WindowsProcess.CreateMemoryLimitedJob(self);
             if (args.Length != 2 || args[0] is not ("--request" or "--pipe"))
                 throw new ArgumentException("Usage: Mp4Enterprise.Worker.exe --request <absolute-json-path> | --pipe <name>");
             if (args[0] == "--pipe")
@@ -31,13 +33,7 @@ internal static class Program
             await using var session = await InspectionSession.CreateAsync(request);
             var result = await session.Completion;
             await session.ExportAsync(request.ResultPath!);
-            return result.Inspection?.Summary.State switch
-            {
-                InspectionState.Completed => 0,
-                InspectionState.Partial => 2,
-                InspectionState.Cancelled => 5,
-                _ => 4
-            };
+            return result.ExitCode;
         }
         catch (Exception ex)
         {
