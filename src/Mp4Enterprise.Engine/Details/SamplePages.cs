@@ -97,32 +97,40 @@ internal static class SamplePage
         var dts = index.Dts(i);
         var cts = index.Cts(i);
         var composition = index.CompositionOffset(i);
+        var chunk = index.ChunkOf(i);
+        var run = chunk >= 0 && chunk < index.ChunkCount ? index.Chunk(chunk) : (ChunkInfo?)null;
+        var fragment = run is { IsFragmentRun: true };
         recorder.Section("Sample");
         recorder.Field("sample.number", "Number", Fmt.Dec(i + 1L), $"{Fmt.Dec(i + 1L)} of {Fmt.Dec(index.Count)} (samples are counted from 1, in decode order)");
-        recorder.Field("sample.dts", "Decode time", Fmt.Clock(dts, scale),
-            $"{Fmt.Dec(dts)} ticks of 1/{Fmt.Dec(scale)} s: the sum of the stts durations before this sample; edit lists are not applied");
+        recorder.Field("sample.dts", "Decode time", Fmt.Clock(dts, scale), fragment
+            ? $"{Fmt.Dec(dts)} ticks of 1/{Fmt.Dec(scale)} s: the decode time of its track fragment (tfdt, or the end of the previous samples) plus the trun durations before it; edit lists are not applied"
+            : $"{Fmt.Dec(dts)} ticks of 1/{Fmt.Dec(scale)} s: the sum of the stts durations before this sample; edit lists are not applied");
         recorder.Field("sample.cts", "Composition time", Fmt.Clock(cts, scale),
             $"{Fmt.Dec(cts)} ticks: decode time plus the composition offset; the moment the picture is shown");
         recorder.Field("sample.composition_offset", "Composition offset", Fmt.Dec(composition), composition == 0
             ? "none: the sample is shown when it is decoded"
-            : "the ctts value: the delay between decoding and showing, which B-frame reordering needs");
+            : $"the {(fragment ? "trun" : "ctts")} value: the delay between decoding and showing, which B-frame reordering needs");
         recorder.Field("sample.duration", "Duration", scale == 0 ? Fmt.Dec(index.Duration(i)) + " ticks" : Fmt.Num(index.Duration(i) * 1000.0 / scale, "0.###") + " ms",
-            $"{Fmt.Dec(index.Duration(i))} ticks (the stts delta)");
+            $"{Fmt.Dec(index.Duration(i))} ticks ({(fragment ? "from the trun, or the tfhd or trex default" : "the stts delta")})");
         recorder.Field("sample.size", "Size", Fmt.Dec(size), Fmt.Size(size) + (size == 0 ? "; a sample without bytes cannot be decoded" : ""));
         recorder.Field("sample.offset", "File offset", Fmt.Dec(offset), Fmt.Hex((ulong)Math.Max(0, offset)) + ", " + SamplePlacement.Describe(context, offset, size));
 
-        var chunk = index.ChunkOf(i);
-        if (chunk >= 0 && chunk < index.ChunkCount)
-        {
-            var info = index.Chunk(chunk);
-            recorder.Field("sample.chunk", "Chunk", Fmt.Dec(chunk + 1L), $"sample {Fmt.Dec(i - info.FirstSample + 1L)} of the {Fmt.Dec(info.SampleCount)} in this chunk");
-        }
-        recorder.Field("sample.description", "Sample entry", SamplePlacement.EntryText(track, index.DescriptionIndex(i)),
-            "the entry of the sample description box that says how this sample is encoded");
+        if (run is { } info)
+            recorder.Field("sample.chunk", info.IsFragmentRun ? "Track run" : "Chunk", Fmt.Dec(chunk + 1L),
+                $"sample {Fmt.Dec(i - info.FirstSample + 1L)} of the {Fmt.Dec(info.SampleCount)} in this {(info.IsFragmentRun ? "track run of a movie fragment" : "chunk")}");
+        var descriptionAssumed = run is { } described && (described.Assumed & RunAssumptions.Description) != 0;
+        recorder.Field("sample.description", "Sample entry", SamplePlacement.EntryText(track, index.DescriptionIndex(i)) + (descriptionAssumed ? " (assumed)" : ""),
+            descriptionAssumed
+                ? "neither tfhd nor trex gives a sample_description_index, so the first entry was assumed; the file does not say which entry applies"
+                : "the entry of the sample description box that says how this sample is encoded");
         var onlySync = stats is not null && stats.SyncSamples == stats.Samples;
-        recorder.Field("sample.sync", "Sync sample", index.IsSync(i) ? "yes" : "no", index.IsSync(i)
-            ? onlySync ? "every sample of the track is a sync sample" : "decoding can start at this sample"
-            : "this sample needs earlier samples to be decoded");
+        if (!index.IsSyncDeclared(i))
+            recorder.Field("sample.sync", "Sync sample", "not declared",
+                "no sample flags apply to this sample (none in trun, tfhd or trex): it is listed as a sync sample only because nothing says otherwise, and no sync check judges it");
+        else
+            recorder.Field("sample.sync", "Sync sample", index.IsSync(i) ? "yes" : "no", index.IsSync(i)
+                ? onlySync ? "every sample of the track is a sync sample" : "decoding can start at this sample"
+                : "this sample needs earlier samples to be decoded");
     }
 
     private static void RecordKind(Codecs.ITrackAnalysis? analysis, Codecs.ObservationHead head, int i, FieldRecorder recorder)
@@ -177,24 +185,38 @@ internal static class ChunkPage
         var chunk = index.Chunk((int)(key.B - 1));
         var first = chunk.FirstSample;
         var end = Math.Min(index.Count, first + (long)chunk.SampleCount);
-        var recorder = context.NewRecorder("Chunk " + Fmt.Dec(key.B));
-        recorder.Section("Chunk");
-        recorder.Field("chunk.number", "Number", Fmt.Dec(key.B), $"{Fmt.Dec(key.B)} of {Fmt.Dec(index.ChunkCount)}: a chunk is a run of samples stored side by side");
+        var fragment = chunk.IsFragmentRun;
+        var noun = fragment ? "track run" : "chunk";
+        var title = (fragment ? "Track run " : "Chunk ") + Fmt.Dec(key.B);
+        var recorder = context.NewRecorder(title);
+        recorder.Section(fragment ? "Track run" : "Chunk");
+        recorder.Field("chunk.number", "Number", Fmt.Dec(key.B), fragment
+            ? $"{Fmt.Dec(key.B)} of {Fmt.Dec(index.ChunkCount)} runs of samples of this track: a track run (trun) of a movie fragment lists samples stored side by side"
+            : $"{Fmt.Dec(key.B)} of {Fmt.Dec(index.ChunkCount)}: a chunk is a run of samples stored side by side");
 
         long? size = first >= 0 && first <= end ? RowFormatter.SumBytes(index, first, (int)end) : null;
         recorder.Field("chunk.offset", "File offset", Fmt.Dec(chunk.Offset),
             Fmt.Hex((ulong)Math.Max(0, chunk.Offset)) + ", " + SamplePlacement.Describe(context, chunk.Offset, size ?? 1));
-        recorder.Field("chunk.first_sample", "First sample", Fmt.Dec(first + 1L), "the number of the first sample stored in the chunk");
-        recorder.Field("chunk.samples", "Samples", Fmt.Dec(chunk.SampleCount), "from the sample-to-chunk table (stsc)");
-        recorder.Field("chunk.description", "Sample entry", SamplePlacement.EntryText(track, chunk.DescriptionIndex), "the sample entry every sample of the chunk uses");
+        recorder.Field("chunk.first_sample", "First sample", Fmt.Dec(first + 1L), $"the number of the first sample stored in the {noun}");
+        recorder.Field("chunk.samples", "Samples", Fmt.Dec(chunk.SampleCount), fragment
+            ? $"from the trun box at offset {Fmt.Dec(snapshot.Scan.Tree[chunk.RunBox].Offset)}, with the defaults of its tfhd and trex"
+            : "from the sample-to-chunk table (stsc)");
+        recorder.Field("chunk.description", "Sample entry", SamplePlacement.EntryText(track, chunk.DescriptionIndex) + ((chunk.Assumed & RunAssumptions.Description) != 0 ? " (assumed)" : ""),
+            (chunk.Assumed & RunAssumptions.Description) != 0
+                ? "neither tfhd nor trex gives a sample_description_index, so the first entry was assumed"
+                : $"the sample entry every sample of the {noun} uses");
+        if ((chunk.Assumed & RunAssumptions.Flags) != 0)
+            recorder.Field("chunk.flags", "Sample flags", "not declared", (chunk.Assumed & RunAssumptions.FirstFlagsDeclared) != 0
+                ? "only the first sample has flags (first_sample_flags); trun, tfhd and trex give none for the others, so their sync state is unknown"
+                : "trun, tfhd and trex give no sample flags, so the sync state of these samples is unknown");
         if (size is { } total)
         {
             recorder.Field("chunk.size", "Size", Fmt.Size(total), "the sum of the sizes of its samples");
-            recorder.Field("chunk.end", "End offset", Fmt.Dec(chunk.Offset + total), "the first byte after the chunk, if its samples are stored without gaps");
+            recorder.Field("chunk.end", "End offset", Fmt.Dec(chunk.Offset + total), $"the first byte after the {noun}, if its samples are stored without gaps");
         }
 
         var related = DetailsFindings.Collect(snapshot, finding => finding.Subject.Kind == EntityKind.Chunk && finding.Subject.TrackOrdinal == ordinal && finding.Subject.B == key.B);
-        return new DetailsPage(key, "Chunk " + Fmt.Dec(key.B), $"track {Fmt.Dec(ordinal)}, {CellText.Plural(chunk.SampleCount, "sample")}", recorder.Complete())
+        return new DetailsPage(key, title, $"track {Fmt.Dec(ordinal)}, {CellText.Plural(chunk.SampleCount, "sample")}", recorder.Complete())
         {
             Findings = related.Items,
             FindingsOmitted = related.Omitted,

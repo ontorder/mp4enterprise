@@ -1,6 +1,7 @@
 # Architecture and data model
 
-Status: architecture roadmap with phase-2 classic-sample/header inspection implemented.
+Status: architecture roadmap with phase-2 classic-sample/header inspection and
+phase-3 self-contained fragmented-sample inspection (S08) implemented.
 The running implementation uses `MediaInspection` as the worker-facing DTO facade,
 an internal `MediaSnapshot` as the read-only source of truth, and independent
 parsing/indexing/assessment stages in one Engine project. Navigation and Details

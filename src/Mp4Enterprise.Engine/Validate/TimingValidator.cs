@@ -100,12 +100,12 @@ internal static class TimingValidator
         var track = result.Track;
         var scale = track.TimeScale;
         // The last sample is exempt because many muxers leave its duration at 0, and samples stts does not reach only carry the 0 that was filled in.
-        var zeroLimit = (int)Math.Min((ulong)(count - 1), stats.SttsSamples);
-        var checkZero = stats.SttsZeroDeltaSamples > 0 && zeroLimit > 0;
+        var zeroLimit = (int)Math.Min((ulong)(count - 1), stats.TimedSamples);
+        var checkZero = stats.ZeroDurationSamples > 0 && zeroLimit > 0;
         var largeLimit = (long)MaxOffsetSeconds * scale;
-        var checkLarge = stats.HasCtts && scale > 0 && Math.Max(Math.Abs((long)stats.CttsMin), Math.Abs((long)stats.CttsMax)) > largeLimit;
+        var checkLarge = stats.HasCompositionOffsets && scale > 0 && Math.Max(Math.Abs((long)stats.CompositionMin), Math.Abs((long)stats.CompositionMax)) > largeLimit;
         // With one constant offset, equal composition times can only come from equal decoding times, which the zero-duration rule covers.
-        var checkDuplicate = stats.HasCtts && stats.CttsMin != stats.CttsMax;
+        var checkDuplicate = stats.HasCompositionOffsets && stats.CompositionMin != stats.CompositionMax;
         if (!checkZero && !checkLarge && !checkDuplicate) return false;
 
         Span<long> ringCts = stackalloc long[RingSize];
@@ -173,8 +173,8 @@ internal static class TimingValidator
         var mediaTimeAt = edits.Version == 1 ? 8 : 4;
         var stats = result.Stats;
         var scale = track.TimeScale;
-        // MaxCtsEnd only describes the whole track when every sample was indexed.
-        var canTellEnd = !context.Movie.IsFragmented && result.Coverage.State == CoverageState.Complete && stats.PlacedSamples > 0 && scale > 0;
+        // MaxCtsEnd only describes the whole track when every sample was indexed, fragment runs included.
+        var canTellEnd = result.Coverage.State == CoverageState.Complete && stats.PlacedSamples > 0 && scale > 0;
 
         for (var i = 0; i < edits.Entries.Count; i++)
         {
@@ -305,10 +305,14 @@ internal static class TimingValidator
     private static CoverageEntry ValidateMovie(ValidationContext context, FindingSink sink)
     {
         if (context.Movie.IsFragmented)
-            return new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Skipped, "fragmented")
+        {
+            // Not a gap in the inspection: these fields do not describe the fragments, so there is nothing to compare.
+            ReportAvStart(context, sink);
+            return new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Skipped, "fragmented", false)
             {
-                Detail = "The duration fields of a fragmented movie legitimately hold 0 or only the initial part, so the movie, track and media durations were not compared."
+                Detail = "The duration fields of a fragmented movie legitimately hold 0 or only the part in moov, so the movie, track and media durations were not compared; the fragment durations are checked against mehd instead. Where audio and video start was compared."
             };
+        }
 
         CompareMovieDuration(context, sink);
         ReportAvStart(context, sink);

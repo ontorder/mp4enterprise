@@ -7,7 +7,7 @@ using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
 namespace Mp4Enterprise.Engine.Validate;
 
 /// <summary>
-/// Looks at all tracks together: whether two chunks occupy the same bytes, and how much of mdat no sample refers to.
+/// Looks at all tracks together: whether two chunks (or fragment runs) occupy the same bytes, and how much of mdat no sample refers to.
 /// Chunk extents of all tracks are collected, sorted by position and swept once; the memory they need is charged to the
 /// analysis budget, so a hostile table cannot exhaust it.
 /// </summary>
@@ -45,14 +45,12 @@ internal static class ChunkLayoutValidator
 
         var usable = tracks.Where(t => t.Coverage.State != CoverageState.Skipped && t.Index.Count > 0).ToList();
         if (usable.Count == 0)
-        {
-            if (movie.IsFragmented)
-                return new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Skipped, "fragmented")
+            return tracks.Any(t => t.Coverage.State == CoverageState.Partial)
+                ? new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Partial, "index-incomplete")
                 {
-                    Detail = "The samples of a fragmented movie are described by its fragments, whose positions are not validated yet."
-                };
-            return CoverageEntry.Complete(ValidateStage.Name, 0, Scope);
-        }
+                    Detail = "No sample could be indexed, although the sample tables or track runs declare some, so the layout of the media data was not checked."
+                }
+                : CoverageEntry.Complete(ValidateStage.Name, 0, Scope);
 
         long wanted = 0;
         long externalChunks = 0;
@@ -96,12 +94,8 @@ internal static class ChunkLayoutValidator
             var cut = SweepOverlaps(context, sink, extents.AsSpan(0, count), merged);
             if (cut) return Cut(budget);
 
-            var allComplete = tracks.All(t => t.Coverage.State == CoverageState.Complete);
-            if (movie.IsFragmented)
-                return new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Partial, "fragmented")
-                {
-                    Detail = "Only the chunks described in the movie box were compared; the data of the fragments was not."
-                };
+            var allComplete = tracks.All(t => t.Coverage.State == CoverageState.Complete)
+                && context.Index.Coverage.All(c => c.Scope != FragmentIndexer.Scope || c.State != CoverageState.Partial);
             if (!allComplete)
                 return new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Partial, "index-incomplete")
                 {
@@ -113,7 +107,7 @@ internal static class ChunkLayoutValidator
                     Detail = $"{Fmt.Dec(externalChunks)} chunks refer to data outside this file and were left out."
                 };
 
-            ReportUnreferenced(sink, mdats, merged);
+            ReportUnreferenced(sink, mdats, merged, movie.IsFragmented);
             return CoverageEntry.Complete(ValidateStage.Name, 0, Scope);
         }
         finally
@@ -197,7 +191,7 @@ internal static class ChunkLayoutValidator
     }
 
     /// <summary>Totals the parts of mdat that lie outside every sample and reports them when they are large enough to matter.</summary>
-    private static void ReportUnreferenced(FindingSink sink, MdatRanges mdats, List<(long Start, long End)> covered)
+    private static void ReportUnreferenced(FindingSink sink, MdatRanges mdats, List<(long Start, long End)> covered, bool fragmented)
     {
         if (mdats.Count == 0 || mdats.TotalBytes <= 0) return;
         long total = 0, largest = 0, largestAt = 0, gaps = 0, tail = 0;
@@ -236,7 +230,7 @@ internal static class ChunkLayoutValidator
 
         if (total < MinUnreferencedBytes || total * 100 < mdats.TotalBytes) return;
         var percent = total * 100.0 / mdats.TotalBytes;
-        var tailText = tail >= MinUnreferencedBytes
+        var tailText = tail >= MinUnreferencedBytes && !fragmented
             ? $" The last {Fmt.Size(tail)} follow the final sample the tables describe, as in a recording whose movie box was written before it ended."
             : "";
         sink.Report(TableRules.UnreferencedMdat, EntityKey.Gap(largestAt),

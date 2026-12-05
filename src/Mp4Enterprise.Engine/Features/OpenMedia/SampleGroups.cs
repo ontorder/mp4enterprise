@@ -6,19 +6,22 @@ namespace Mp4Enterprise.Engine.Features.OpenMedia;
 /// A partition of one track's samples into consecutive runs that exist only to structure a list: whole seconds of
 /// decode time, or groups of pictures. Neither is an object of the file. <see cref="Label"/> is the number a run is
 /// known by (the second, or the 1-based group number; 0 for samples that precede the first sync sample); runs are never
-/// empty and are ordered like their samples. Memory is 12 bytes per run, whatever the number of samples.
+/// empty and are ordered like their samples, and labels strictly increase so a label names one run. Memory is 12 bytes per
+/// run (20 for seconds whose decode time goes backwards), whatever the number of samples.
 /// </summary>
 internal sealed class SampleGroups
 {
     private readonly long[] labels;
     private readonly int[] firsts;
     private readonly int sampleCount;
+    private readonly long[]? seconds;
 
-    private SampleGroups(long[] labels, int[] firsts, int sampleCount)
+    private SampleGroups(long[] labels, int[] firsts, int sampleCount, long[]? seconds = null)
     {
         this.labels = labels;
         this.firsts = firsts;
         this.sampleCount = sampleCount;
+        this.seconds = seconds;
     }
 
     public static SampleGroups Empty { get; } = new([], [], 0);
@@ -27,6 +30,19 @@ internal sealed class SampleGroups
     public int SampleCount => sampleCount;
 
     public long Label(int group) => labels[group];
+
+    /// <summary>
+    /// The whole second of decode time a run of <see cref="BySecond"/> starts in. It equals <see cref="Label"/> unless decode
+    /// time went backwards before the run (a fragment whose tfdt goes back): its second was then already used, so the run is
+    /// labelled after the previous one instead and <see cref="StepsBack"/> is true.
+    /// </summary>
+    public long Second(int group) => seconds is null ? labels[group] : seconds[group];
+
+    /// <summary>True when the run starts at an earlier second than the run before it.</summary>
+    public bool StepsBack(int group) => seconds is not null && group > 0 && seconds[group] < seconds[group - 1];
+
+    /// <summary>True when some run starts at an earlier second than the run before it.</summary>
+    public bool HasStepsBack => seconds is not null;
 
     /// <summary>Zero-based index of the first sample of a run.</summary>
     public int First(int group) => firsts[group];
@@ -75,17 +91,27 @@ internal sealed class SampleGroups
         if (scale == 0) return new SampleGroups([0], [0], count);
 
         var labels = new List<long>();
+        var seconds = new List<long>();
         var firsts = new List<int>();
         var previous = long.MinValue;
+        var back = false;
         for (var i = 0; i < count; i++)
         {
             var second = index.Dts(i) / scale;
             if (second == previous) continue;
-            labels.Add(second);
+            var label = second;
+            if (labels.Count > 0 && label <= labels[^1])
+            {
+                // Decode time went back: keep labels unique and ordered, and keep the real second beside them.
+                back = true;
+                label = labels[^1] + 1;
+            }
+            labels.Add(label);
+            seconds.Add(second);
             firsts.Add(i);
             previous = second;
         }
-        return new SampleGroups(labels.ToArray(), firsts.ToArray(), count);
+        return new SampleGroups(labels.ToArray(), firsts.ToArray(), count, back ? seconds.ToArray() : null);
     }
 
     /// <summary>

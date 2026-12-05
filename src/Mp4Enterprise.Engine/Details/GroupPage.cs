@@ -27,7 +27,7 @@ internal static class GroupPage
 
         var first = groups.First(run);
         var end = groups.End(run);
-        var title = isSecond ? "Second " + CellText.Clock(key.B) : key.B == 0 ? "Leading samples" : "GOP " + Fmt.Dec(key.B);
+        var title = isSecond ? "Second " + CellText.Clock(groups.Second(run)) : key.B == 0 ? "Leading samples" : "GOP " + Fmt.Dec(key.B);
         var recorder = context.NewRecorder(title);
         recorder.Section(isSecond ? "Second" : key.B == 0 ? "Leading samples" : "Group of pictures");
         recorder.Note(isSecond
@@ -35,6 +35,8 @@ internal static class GroupPage
             : key.B == 0
                 ? "These samples come before the first sync sample, so they are not a group of pictures: a decoder that starts at the beginning of the track cannot decode them."
                 : "A group of pictures is not an object of the file: it is the run of samples from one sync sample up to the next, as the sync sample table lists them.");
+        if (isSecond && groups.StepsBack(run))
+            recorder.Note("Decode time goes back at the first sample of this second: it starts earlier than the samples listed before it, so the same second can appear more than once in the list.");
 
         recorder.Field("group.samples", "Samples", Fmt.Dec(end - first), $"samples {Fmt.Dec(first + 1)} to {Fmt.Dec(end)} of the track, in decode order");
         if (snapshot.Findings.WorstInRange(ordinal, first, end - 1) is { } worst) recorder.Mark(worst);

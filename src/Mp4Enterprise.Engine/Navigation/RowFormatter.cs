@@ -129,6 +129,7 @@ internal sealed class RowFormatter
         var bytes = SumBytes(index, first, end);
 
         List<string> info = [CellText.Plural(end - first, "sample")];
+        if (groups.StepsBack(run)) info.Add("decode time goes back");
         var sync = CountSync(index, first, end);
         if (sync is { } syncCount && syncCount != end - first) info.Add(syncCount == 0 ? "no sync sample" : CellText.Plural(syncCount, "sync sample"));
         if (bytes is { } total && index.TimeScale != 0)
@@ -137,7 +138,7 @@ internal sealed class RowFormatter
             var span = Math.Min(1.0, (double)spanTicks / index.TimeScale);
             if (span > 0) info.Add(CellText.Bitrate(total * 8.0 / span));
         }
-        return new OutlineCells(CellText.Clock(key.B), "", Fmt.Dec(index.Offset(first)), bytes is { } sum ? CellText.Bytes(sum) : "",
+        return new OutlineCells(CellText.Clock(groups.Second(run)), "", Fmt.Dec(index.Offset(first)), bytes is { } sum ? CellText.Bytes(sum) : "",
             string.Join(", ", info), snapshot.Findings.WorstInRange(ordinal, first, end - 1));
     }
 

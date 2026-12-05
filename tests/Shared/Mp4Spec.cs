@@ -258,6 +258,9 @@ internal sealed class Mp4FragmentSpec
     public string StypBrand { get; set; } = "msdh";
     public List<string> StypCompatibleBrands { get; } = ["msdh", "msix"];
     public bool TfdtVersion1 { get; set; }
+
+    /// <summary>Writes an mehd box with this fragment_duration (movie timescale) at the start of mvex; null = no mehd.</summary>
+    public long? MehdDuration { get; set; }
 }
 
 internal sealed class Mp4Spec

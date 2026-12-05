@@ -79,6 +79,51 @@ internal sealed record TableStats
     public long MaxCtsEnd { get; init; }
     /// <summary>Decode time just after the last placed sample.</summary>
     public long DtsEnd { get; init; }
+
+    // ---- movie fragments (zero for a track without fragment runs) ----
+
+    /// <summary>Track fragments (traf) of this track that were read.</summary>
+    public long Fragments { get; init; }
+    /// <summary>Track runs (trun) whose samples were indexed.</summary>
+    public long FragmentRuns { get; init; }
+    /// <summary>Samples indexed from track runs; they follow the samples of the moov tables.</summary>
+    public long FragmentSamples { get; init; }
+    /// <summary>Sum of the durations of the indexed fragment samples (ticks).</summary>
+    public UInt128 FragmentDuration { get; init; }
+    public ulong FragmentZeroDurationSamples { get; init; }
+    /// <summary>At least one indexed run carried composition offsets.</summary>
+    public bool FragmentHasComposition { get; init; }
+    public int FragmentCompositionMin { get; init; }
+    public int FragmentCompositionMax { get; init; }
+    /// <summary>At least one indexed fragment sample came from a run without composition offsets, so its offset is an implicit 0.</summary>
+    public bool FragmentImplicitZero { get; init; }
+    /// <summary>Every indexed fragment sample had sample flags (from trun, tfhd or trex), so its sync state is declared rather than assumed.</summary>
+    public bool FragmentFlagsKnown { get; init; }
+
+    // ---- moov tables and fragments together ----
+
+    /// <summary>Samples that carry a duration: those stts accounts for plus the indexed fragment samples.</summary>
+    public ulong TimedSamples => SttsSamples + (ulong)Math.Max(FragmentSamples, 0);
+    /// <summary>Sum of all sample durations (stts plus fragment runs), in media ticks.</summary>
+    public UInt128 TotalDuration => SttsDuration + FragmentDuration;
+    public ulong ZeroDurationSamples => SttsZeroDeltaSamples + FragmentZeroDurationSamples;
+    public bool HasCompositionOffsets => HasCtts || FragmentHasComposition;
+    /// <summary>
+    /// Smallest composition offset of the track. Samples without one (moov samples without ctts, fragment runs without the field)
+    /// count as 0 once any sample has an offset, so a mix of explicit and implicit offsets is judged like any other range.
+    /// </summary>
+    public int CompositionMin => CompositionRange().Min;
+    public int CompositionMax => CompositionRange().Max;
+
+    private (int Min, int Max) CompositionRange()
+    {
+        if (!HasCompositionOffsets) return (0, 0);
+        int min = int.MaxValue, max = int.MinValue;
+        if (HasCtts) { min = CttsMin; max = CttsMax; }
+        if (FragmentHasComposition) { min = Math.Min(min, FragmentCompositionMin); max = Math.Max(max, FragmentCompositionMax); }
+        if (FragmentImplicitZero || (!HasCtts && SttsSamples > 0)) { min = Math.Min(min, 0); max = Math.Max(max, 0); }
+        return (min, max);
+    }
 }
 
 /// <summary>What the index stage produced for one track. <see cref="Index"/> is always usable (possibly empty); <see cref="Coverage"/> says how complete it is.</summary>

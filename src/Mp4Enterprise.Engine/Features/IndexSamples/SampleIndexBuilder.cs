@@ -57,7 +57,7 @@ internal sealed class SampleIndexBuilder
         this.fragmented = fragmented;
     }
 
-    /// <param name="fragmented">True when the movie has mvex/moof: empty tables are then expected, not damage.</param>
+    /// <param name="fragmented">True when the movie has mvex/moof: empty tables are then expected, not damage, and the fragment samples are appended later.</param>
     public static TrackIndexResult Build(TrackModel track, IMediaSource source, AnalysisBudget budget, FindingSink findings,
         IndexLimits limits, SampleQuota quota, bool fragmented) =>
         new SampleIndexBuilder(track, source, budget, findings, limits, quota, fragmented).Run();
@@ -71,13 +71,10 @@ internal sealed class SampleIndexBuilder
         var declared = sizes?.DeclaredCount ?? 0;
         var index = new TrackIndex(track.TimeScale, declared, budget);
 
+        // In a fragmented movie the tables of moov are normally empty (or absent): every sample is described by the
+        // track runs of the fragments, which FragmentIndexer appends to this index afterwards.
         if (fragmented && declared == 0 && (chunkOffsets?.DeclaredCount ?? 0) == 0)
-        {
-            return Result(index, tables, new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Skipped, "fragmented")
-            {
-                Detail = "The samples of a fragmented movie are described by its moof boxes, whose sample tables are not validated yet; the empty tables in moov are expected."
-            });
-        }
+            return Result(index, tables, CoverageEntry.Complete(Stage, track.Ordinal, Scope));
 
         ReportMissing(tables);
         var canPlace = sizes is not null && stsc is not null && chunkOffsets is not null;

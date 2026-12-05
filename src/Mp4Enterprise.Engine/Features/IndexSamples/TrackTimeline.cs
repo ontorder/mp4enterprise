@@ -37,7 +37,7 @@ internal sealed record TrackTimeline(
 
         var mediaStart = (double)stats.MinCts / scale;
         var mediaEnd = (double)stats.MaxCtsEnd / scale;
-        var mediaDuration = (double)stats.SttsDuration / scale;
+        var mediaDuration = (double)stats.TotalDuration / scale;
 
         double? start = null;
         if (!hasEdits) start = mediaStart;

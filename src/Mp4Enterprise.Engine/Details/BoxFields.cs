@@ -111,7 +111,8 @@ internal sealed class ExtendedBoxDescriber : IBoxDescriber
         {
             var movie = request.Snapshot.Movie;
             var trackIds = movie.Tracks.Select(t => t.TrackId).ToHashSet();
-            var samples = request.Track is { } track ? request.Snapshot.IndexOf(track.Ordinal)?.DeclaredCount : null;
+            // Sample groups in stbl describe the samples of the moov tables, which stsz counts.
+            var samples = request.Track is { } track ? request.Snapshot.Index.ForTrack(track.Ordinal)?.Stats.DeclaredSamples : null;
             var hints = BoxInspection.Hints(node, movie, trackIds, entry, samples,
                 request.Context.Request.FirstRow, request.Context.Rows);
             BoxDescribers.TryDescribe(node.TypeCode, request.ParentType,

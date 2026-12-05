@@ -27,9 +27,10 @@ public sealed class SampleIndexTests
         limits ??= IndexLimits.Default;
         indexBudget ??= AnalysisBudget.Unlimited();
         var quota = new SampleQuota(fileQuota ?? limits.MaxSamplesPerFile);
-        var tracks = movie.Tracks
+        var classic = movie.Tracks
             .Select(t => SampleIndexBuilder.Build(t, source, indexBudget, sink, limits, quota, movie.IsFragmented))
             .ToList();
+        var tracks = FragmentIndexer.Run(movie, scan.Tree, source, indexBudget, sink, limits, quota, classic).Tracks.ToList();
         return new Built(scan.Tree, movie, tracks, sink.Freeze());
     }
 
@@ -432,7 +433,7 @@ public sealed class SampleIndexTests
     }
 
     [Fact]
-    public void Absent_tables_of_a_fragmented_movie_are_skipped_not_reported()
+    public void Empty_moov_tables_of_a_fragmented_movie_are_not_reported_and_its_samples_come_from_the_track_runs()
     {
         var built = Build(TestFiles.FixtureBytes("avc_fragmented.mp4"));
 
@@ -440,9 +441,12 @@ public sealed class SampleIndexTests
         Assert.Empty(built.Findings.Items);
         Assert.All(built.Tracks, t =>
         {
-            Assert.Equal(0, t.Index.Count);
-            Assert.Equal(CoverageState.Skipped, t.Coverage.State);
-            Assert.Equal("fragmented", t.Coverage.Reason);
+            Assert.Equal(CoverageState.Complete, t.Coverage.State);
+            Assert.Equal(0, t.Stats.DeclaredSamples);
+            Assert.True(t.Index.Count > 0);
+            Assert.Equal(t.Index.Count, t.Stats.FragmentSamples);
+            Assert.Equal(t.Index.Count, t.Index.DeclaredCount);
+            Assert.All(Enumerable.Range(0, t.Index.ChunkCount), c => Assert.True(t.Index.Chunk(c).IsFragmentRun));
         });
     }
 
@@ -473,12 +477,13 @@ public sealed class SampleIndexTests
     {
         var built = Build(TestFiles.FixtureBytes(fixture));
         Assert.Empty(built.Findings.Items);
-        if (built.Movie.IsFragmented)
+        Assert.All(built.Tracks, t => Assert.Equal(CoverageState.Complete, t.Coverage.State));
+        if (built.Movie.IsFragmented && built.Movie.MoofCount == 0)
         {
-            Assert.All(built.Tracks, t => Assert.Equal(CoverageState.Skipped, t.Coverage.State));
+            // An initialization segment: the tracks are declared, their samples live in separate media segments.
+            Assert.All(built.Tracks, t => Assert.Equal(0, t.Index.Count));
             return;
         }
-        Assert.All(built.Tracks, t => Assert.Equal(CoverageState.Complete, t.Coverage.State));
 
         var oracle = OraclePackets(fixture);
         foreach (var track in built.Tracks)

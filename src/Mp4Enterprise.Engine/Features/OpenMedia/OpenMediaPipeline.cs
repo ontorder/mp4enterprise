@@ -41,7 +41,7 @@ internal static class OpenMediaPipeline
         Say(progress, MovieParser.Stage, 0, StageEventKind.Finished, $"{Fmt(movie.Tracks.Count)} track(s)");
 
         Say(progress, SampleIndexBuilder.Stage, 0, StageEventKind.Started, "Indexing the sample tables");
-        var index = IndexStage.Run(movie, source, budget, options.Index);
+        var index = IndexStage.Run(movie, scan.Tree, source, budget, options.Index);
         Say(progress, SampleIndexBuilder.Stage, 0, StageEventKind.Finished, $"{Fmt(index.Tracks.Sum(t => (long)t.Index.Count))} sample(s)");
 
         Say(progress, ValidateStage.Name, 0, StageEventKind.Started, "Checking the container");

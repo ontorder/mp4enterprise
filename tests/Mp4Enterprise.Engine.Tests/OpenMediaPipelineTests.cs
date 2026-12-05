@@ -63,10 +63,14 @@ public sealed class OpenMediaPipelineTests
 
         Assert.DoesNotContain(snapshot.Listed, f => f.Severity >= Severity.Warning);
         Assert.Equal(snapshot.Movie.Tracks.Count, snapshot.Bitstreams.Count);
-        Assert.Equal(snapshot.Movie.IsFragmented ? InspectionState.Partial : InspectionState.Completed, snapshot.State);
+        Assert.Equal(InspectionState.Completed, snapshot.State);
         Assert.True(snapshot.BytesRead > 0);
         if (snapshot.Movie.IsFragmented)
-            Assert.Contains(snapshot.NotChecked, c => c.Reason == "fragmented");
+        {
+            // Fragments are indexed; an initialization segment says that its media segments were not part of the file.
+            var fragments = Assert.Single(snapshot.Coverage, c => c.Scope == "fragments");
+            Assert.Equal(snapshot.Movie.MoofCount == 0 ? "no-fragments" : "complete", fragments.Reason);
+        }
     }
 
     [Fact]

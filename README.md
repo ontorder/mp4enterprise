@@ -3,16 +3,19 @@
 Planning a local, evidence-first MP4 inspection, validation, and best-effort
 recovery workstation for streaming operators.
 
-**Status: phase 2 read-only sample/header inspector implemented; recovery remains planned.**
+**Status: phase 3 (S08) adds self-contained fragmented-MP4 sample inspection to the phase 2
+read-only sample/header inspector; recovery remains planned.**
 C# / WinForms is backed by an isolated windowless worker, also usable through
 structured job files. No FFmpeg, native decoder or embedded public .NET API is
 required for this increment.
 
-The inspector maps classic MP4 sample tables, checks sample locations and exact
-timing, inspects AVC NAL/parameter/slice headers and AAC configuration, and compares
-container/bitstream color declarations. Virtual Media, GOP, Boxes and Findings
+The inspector maps classic MP4 sample tables and the track runs of self-contained
+fragmented files (ftyp + moov/mvex + moof/mdat in one file), checks sample locations
+and exact timing, inspects AVC NAL/parameter/slice headers and AAC configuration, and
+compares container/bitstream color declarations. Virtual Media, GOP, Boxes and Findings
 views share field explanations and evidence links. It does **not** decode frames,
-inspect actual pixel range, prove playback, index fragmented samples, or repair files.
+inspect actual pixel range, prove playback, join a media segment with a separate
+initialization segment, or repair files.
 
 ## Build and run
 
@@ -97,7 +100,7 @@ path is displayed. Each log has an 8 MiB hard quota; reaching it fails the job
 rather than dropping required records. Automatic cross-session retention/rotation
 is not implemented; logs can contain local paths and should be handled accordingly.
 
-## Phase 2 bounds and behavior
+## Bounds and behavior (phases 2 and 3)
 
 - Read-only source lease denies concurrent modification/deletion while open.
   Reports/logs use new files; report publication is non-overwriting.
@@ -109,9 +112,29 @@ is not implemented; logs can contain local paths and should be handled according
 - Media payloads are read through bounded windows, not loaded wholesale.
   Recognized box-local checks use at most 1 MiB per box; larger payloads are
   explicitly unchecked. Unknown boxes remain visible without a validity claim.
-  Fragment defaults/headers can be inspected, but fragment sample checks remain
-  unsupported. Color checks compare declarations, not decoded pixels. MMCO 5
-  reset pictures have explicit partial POC/CTS-comparison coverage.
+  Color checks compare declarations, not decoded pixels. MMCO 5 reset pictures
+  have explicit partial POC/CTS-comparison coverage.
+- Fragmented files (S08): every top-level moof is resolved in file order. Samples
+  inherit trun, then tfhd, then trex values; data is addressed from
+  base_data_offset, default-base-is-moof, the first-traf rule or the end of the
+  previous traf/run; decode time follows tfdt, else continues the track. Each trun
+  becomes one index run after any moov samples, so position, timing, chunk-overlap,
+  unreferenced-mdat, AVC/AAC and statistics checks apply unchanged. `fragment.*`
+  rules cover unknown tracks, missing tfhd/defaults, invalid data offsets, sample
+  description indexes, mfhd order, tfdt gaps/regressions, flag conflicts and mehd;
+  `fragment.cmaf-*` rules run only when ftyp/styp declares `cmfc`/`cmf2`. Coverage
+  scope `fragments` reports `complete`, `no-fragments` (initialization segment,
+  not degrading), `missing-init` (media segment alone, degrading), cut fragments,
+  unattributed samples and budgets; a track whose fragment samples are not all
+  indexed is partial too. Unsupported or unreadable decode times (tfdt of 2^63 or
+  more) are never replaced: those samples wait for the next tfdt
+  (`decode-time-unsupported`/`decode-time-unknown`), unplaced runs still advance time,
+  missing durations make coverage `durations-unknown`, and sync flags or sample entries
+  that no trun/tfhd/trex declares are shown as assumed and are not judged by sync
+  checks. Decode time that goes back keeps a separate, reachable Media-view second.
+  Not covered: sample groups/sync from traf
+  sbgp/sgpd, sidx/mfra cross-checks, encryption (senc/saiz/saio), `imda`/external
+  data references, and fragment-aware writer or comparison work.
 - Results publish once at completion/cancellation. The virtual GUI fetches
   100-row pages with an eight-page cache; there is no disk-backed sample index.
 - IPC is a current-user, local-only, 1 MiB framed named pipe with schema-2
@@ -130,7 +153,9 @@ is not implemented; logs can contain local paths and should be handled according
   `Worker` hosts processing; `WinForms` does not reference the engine.
 
 Tests use generated fixtures, including an 8+ GiB **sparse** file, malformed
-headers, limits/cancellation, strict JSON, file/hard-link overwrite protection,
+headers, hand-written and builder-generated fragments cross-checked against an
+independent trun reader and the ffprobe packets of `avc_fragmented.mp4`,
+limits/cancellation, strict JSON, file/hard-link overwrite protection,
 actual worker batch/IPC/lifecycle execution and a desktop rendering regression.
 The desktop test requires an interactive Windows desktop; use
 `--filter "Category!=Desktop"` for worker-only environments.

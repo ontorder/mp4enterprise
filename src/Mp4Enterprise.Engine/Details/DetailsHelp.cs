@@ -48,7 +48,7 @@ internal static class DetailsHelp
         tool.Add("file.boxes", "Number of boxes found at every depth of the file, damaged ones included.");
         tool.Add("file.tracks", "Number of trak boxes. This tool numbers tracks by their position (1, 2, ...); the track ID in a header can be duplicated or wrong in a damaged file.");
         tool.Add("file.duration", "Duration of the movie from the movie header: normally the length of the longest track, counted in the movie timescale.");
-        tool.Add("file.fragmented", "A fragmented file stores its samples in moof and mdat pairs (fragmented MP4, CMAF, DASH and HLS segments) instead of in the sample tables of moov. This version lists the boxes of such files but does not yet build or check their samples.");
+        tool.Add("file.fragmented", "A fragmented file stores its samples in moof and mdat pairs (fragmented MP4, CMAF, DASH and HLS segments) instead of in the sample tables of moov. Their samples are resolved from the track runs (trun) of every fragment in this file, after any samples of moov; a media segment without its initialization segment cannot be resolved.");
         tool.Add("file.findings", "How many times the checks found something: errors, warnings and information. Every occurrence counts, even when the findings list keeps only the first few of a rule.");
         tool.Add("file.decisive", "Occurrences that can fail an unattended job: errors reported by rules that rest on the specification or on known player behaviour. Hints from heuristics never count here.");
         tool.Add("tracks.track", "One track of the movie. Select it in the outline for its details.");
@@ -114,13 +114,14 @@ internal static class DetailsHelp
         tool.Add("sample.offset", "Position of the first byte of the sample in the file: the offset of its chunk plus the sizes of the earlier samples of the chunk.");
         tool.Add("sample.chunk", "The chunk that holds the sample, from the sample-to-chunk table (stsc).");
         tool.Add("sample.description", "Which entry of the sample description box (stsd) describes how this sample is encoded.");
-        tool.Add("sample.sync", "Whether decoding can start at this sample, from the sync sample table (stss).");
+        tool.Add("sample.sync", "Whether decoding can start at this sample, from the sync sample table (stss) or, in a movie fragment, from the sample flags of trun, tfhd or trex. Not declared means none of them gives flags for the sample.");
         tool.Add("sample.kind", "The type of the picture or frame as read from the bitstream: IDR and I are intra pictures, P and B are predicted. Audio frames are not classified. Not examined means the bitstream stage did not read the sample.");
         tool.Add("chunk.number", "Chunks are numbered from 1 in the order of the chunk offset table.");
         tool.Add("chunk.offset", "Where the chunk starts in the file, from the chunk offset table (stco or co64).");
         tool.Add("chunk.first_sample", "The number of the first sample stored in the chunk.");
         tool.Add("chunk.samples", "How many samples the chunk holds, from the sample-to-chunk table (stsc).");
         tool.Add("chunk.description", "The sample entry that every sample of the chunk uses.");
+        tool.Add("chunk.flags", "Whether the samples of a track run have sample flags (sync state, dependencies) from trun, tfhd or trex. Not declared means the index could only assume them.");
         tool.Add("chunk.size", "The sum of the sizes of the samples of the chunk.");
         tool.Add("chunk.end", "The first byte after the chunk, if its samples are stored without gaps between them.");
     }

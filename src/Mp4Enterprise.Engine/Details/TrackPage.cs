@@ -1,6 +1,7 @@
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Codecs;
+using Mp4Enterprise.Engine.Features.IndexSamples;
 using Mp4Enterprise.Engine.Features.OpenMedia;
 using Mp4Enterprise.Engine.Fields;
 using Mp4Enterprise.Engine.Formats.IsoBmff;
@@ -24,7 +25,7 @@ internal static class TrackPage
         var stats = snapshot.StatisticsOf(ordinal);
         var recorder = context.NewRecorder("Track " + Fmt.Dec(ordinal));
         RecordHeaders(track, recorder);
-        RecordSamples(track, stats, snapshot.IndexOf(ordinal), recorder);
+        RecordSamples(track, stats, snapshot.IndexOf(ordinal), snapshot.Index.ForTrack(ordinal)?.Stats, recorder);
         RecordEntries(track, recorder);
         RecordAnalysis(context, snapshot.AnalysisOf(ordinal), recorder);
         RecordChecks(snapshot, ordinal, recorder);
@@ -90,19 +91,27 @@ internal static class TrackPage
         ? "without an edit list the track plays from the first sample"
         : "the elst box maps the movie timeline onto the media: an empty first edit delays the start, a first edit inside the media trims it (encoder delay, audio priming)";
 
-    private static void RecordSamples(TrackModel track, TrackStatistics? stats, ITrackIndex? index, FieldRecorder recorder)
+    private static void RecordSamples(TrackModel track, TrackStatistics? stats, ITrackIndex? index, TableStats? statsOfIndex, FieldRecorder recorder)
     {
         recorder.Section("Samples");
         if (stats is null || index is null || stats.Samples == 0)
         {
-            recorder.Note(track.Tables.IsEmpty ? "The track has no sample tables, so it holds no samples." : "The sample tables describe no samples.");
+            recorder.Note(statsOfIndex is { Fragments: > 0 } ? "The track fragments of this track list no samples that could be indexed."
+                : track.Tables.IsEmpty ? "The track has no sample tables, so it holds no samples."
+                : "The sample tables describe no samples; in a fragmented movie the samples are in the fragments, and this file holds none for the track.");
             return;
         }
 
+        var declares = statsOfIndex is { FragmentSamples: > 0 } ? "the tables and the track runs declare" : "the sample size table declares";
         recorder.Field("track.samples", "Samples", Fmt.Dec(stats.Samples), index.DeclaredCount > stats.Samples
-            ? $"the sample size table declares {Fmt.Dec(index.DeclaredCount)}; only these could be read, so everything below describes this part"
-            : "the number of samples (frames for video, audio frames for audio) in the tables");
-        recorder.Field("track.chunks", "Chunks", Fmt.Dec(index.ChunkCount), "samples are stored in runs called chunks; interleaving writers alternate chunks of different tracks");
+            ? $"{declares} {Fmt.Dec(index.DeclaredCount)}; only these could be read, so everything below describes this part"
+            : statsOfIndex is { FragmentSamples: > 0 }
+                ? "the number of samples (frames for video, audio frames for audio) in the tables of moov and the track runs of the fragments"
+                : "the number of samples (frames for video, audio frames for audio) in the tables");
+        var fragmentSamples = statsOfIndex?.FragmentSamples ?? 0;
+        recorder.Field("track.chunks", fragmentSamples > 0 ? "Chunks and runs" : "Chunks", Fmt.Dec(index.ChunkCount), fragmentSamples > 0
+            ? $"samples are stored in runs: {Fmt.Dec(statsOfIndex!.FragmentRuns)} track runs (trun) in {Fmt.Dec(statsOfIndex.Fragments)} track fragments hold {Fmt.Dec(fragmentSamples)} of the samples; the rest, if any, sit in chunks of the moov tables"
+            : "samples are stored in runs called chunks; interleaving writers alternate chunks of different tracks");
         recorder.Field("track.bytes", "Sample data", Fmt.Size((long)Math.Min(stats.Bytes, long.MaxValue)), "the sum of all sample sizes");
         recorder.Field("track.duration", "Duration", CellText.Clock(stats.DurationSeconds), "the sum of the sample durations (stts), before edits are applied");
         recorder.Field("track.rate", "Rate", RateText(stats), RateMeaning(stats));

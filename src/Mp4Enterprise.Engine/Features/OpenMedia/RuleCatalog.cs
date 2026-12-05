@@ -35,6 +35,7 @@ internal sealed class RuleCatalog
         .. LayoutRules.All,
         .. MovieRules.All,
         .. TableRules.All,
+        .. FragmentRules.All,
         .. TimeRules.All,
         .. BoxDescriberRules.All,
         .. AvcRules.All,

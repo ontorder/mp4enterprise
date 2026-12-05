@@ -57,7 +57,7 @@ internal sealed record TrackStatistics(int Track, int Samples, ulong Bytes, doub
         var count = index.Count;
         var scale = index.TimeScale;
         var timeline = result.Stats;
-        var duration = scale == 0 ? 0 : (double)timeline.SttsDuration / scale;
+        var duration = scale == 0 ? 0 : (double)timeline.TotalDuration / scale;
         if (count == 0)
             return new TrackStatistics(result.Track.Ordinal, 0, 0, duration) { TimeScale = scale };
 
@@ -126,7 +126,7 @@ internal sealed record TrackStatistics(int Track, int Samples, ulong Bytes, doub
             {
                 ulong inSecond = 0;
                 for (var i = seconds.First(g); i < seconds.End(g); i++) inSecond += index.Size(i);
-                if (inSecond > best) { best = inSecond; peakSecond = seconds.Label(g); }
+                if (inSecond > best) { best = inSecond; peakSecond = seconds.Second(g); }
             }
             peak = best * 8.0;
         }

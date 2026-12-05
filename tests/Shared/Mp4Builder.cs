@@ -576,6 +576,14 @@ internal static class Mp4Builder
             if (init)
             {
                 w.Begin("mvex");
+                if (_spec.Fragments?.MehdDuration is { } mehd)
+                {
+                    w.FullBegin("mehd", mehd > uint.MaxValue ? 1 : 0, 0);
+                    if (mehd > uint.MaxValue) w.U64(mehd);
+                    else w.U32(mehd);
+                    w.End();
+                }
+
                 foreach (var track in _tracks)
                 {
                     w.FullBegin("trex", 0, 0);

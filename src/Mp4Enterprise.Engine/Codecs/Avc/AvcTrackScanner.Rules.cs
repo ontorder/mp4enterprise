@@ -127,6 +127,8 @@ internal sealed partial class AvcTrackScanner
             return;
         }
 
+        // A fragment sample without any sample flags is indexed as sync only because nothing says otherwise: there is no marking to judge.
+        if (!index.IsSyncDeclared(sample)) return;
         var sync = index.IsSync(sample);
         if (sync && (kind is SampleKind.P or SampleKind.B) && !recovery)
         {

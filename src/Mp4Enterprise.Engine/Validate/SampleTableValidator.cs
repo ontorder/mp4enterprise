@@ -31,7 +31,6 @@ internal static class SampleTableValidator
         var ordinal = track.Ordinal;
         var index = result.Index;
         var indexed = result.Coverage;
-        var movie = context.Movie;
 
         if (indexed.State == CoverageState.Skipped)
             return new CoverageEntry(ValidateStage.Name, ordinal, Scope, CoverageState.Skipped, indexed.Reason) { Detail = indexed.Detail };
@@ -50,7 +49,6 @@ internal static class SampleTableValidator
         var external = context.ExternalDescriptions(track);
         var length = context.Source.Length;
         var timeScale = track.TimeScale;
-        var checkMdat = !movie.IsFragmented;
         var zeroSeverity = track.IsVideo || track.IsAudio ? Severity.Warning : Severity.Info;
         var budget = context.Budget;
         var count = index.Count;
@@ -102,7 +100,7 @@ internal static class SampleTableValidator
             }
             previousFits = true;
 
-            if (checkMdat && !mdats.Contains(offset, size) && sink.Hit(TableRules.OffsetOutsideMdat, subject))
+            if (!mdats.Contains(offset, size) && sink.Hit(TableRules.OffsetOutsideMdat, subject))
                 sink.Example(TableRules.OffsetOutsideMdat, subject, OutsideMessage(number, index.Dts(i), timeScale, offset, size, mdats), offset,
                     evidence: [new("offset", Fmt.Dec(offset)), new("size", Fmt.Dec(size))]);
         }
@@ -150,9 +148,12 @@ internal static class SampleTableValidator
         var track = result.Track;
         var index = result.Index;
         var stats = result.Stats;
-        if (!track.IsVideo || !stats.HasStss) return;
+        // Sync state is declared by stss, or by the sample flags of the fragment runs; without either every sample counts as sync.
+        var fromFragments = stats.FragmentSamples > 0 && stats.FragmentFlagsKnown && stats.PlacedSamples == stats.FragmentSamples;
+        if (!track.IsVideo || !(stats.HasStss || fromFragments)) return;
 
-        if (track.Tables.Stss is { DeclaredCount: 0 } stss)
+        // An empty stss in the moov of a fragmented movie describes the (empty) moov part only.
+        if (track.Tables.Stss is { DeclaredCount: 0 } stss && stats.FragmentSamples == 0)
         {
             if (index.Count > 1)
                 sink.Report(TableRules.StssEmpty, EntityKey.Box(stss.BoxIndex),

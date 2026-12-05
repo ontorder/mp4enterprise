@@ -1,5 +1,6 @@
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Common;
+using Mp4Enterprise.Engine.Formats.IsoBmff;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
 using Mp4Enterprise.Engine.IO;
 
@@ -16,21 +17,29 @@ internal sealed record IndexResult(
     public TrackTimeline? TimelineOf(int ordinal) => ordinal >= 1 && ordinal <= Timelines.Count ? Timelines[ordinal - 1] : null;
 }
 
-/// <summary>Builds the sample index of every track of a movie under one shared sample allowance.</summary>
+/// <summary>
+/// Builds the sample index of every track of a movie under one shared sample allowance: first from the tables in moov,
+/// then, in a fragmented file, from the track runs of its movie fragments, which follow in decode order.
+/// </summary>
 internal static class IndexStage
 {
-    public static IndexResult Run(MovieModel movie, IMediaSource source, AnalysisBudget budget, IndexLimits? limits = null)
+    public static IndexResult Run(MovieModel movie, BoxTree tree, IMediaSource source, AnalysisBudget budget, IndexLimits? limits = null)
     {
         limits ??= IndexLimits.Default;
         var sink = new FindingSink();
         var quota = new SampleQuota(limits.MaxSamplesPerFile);
-        var tracks = new List<TrackIndexResult>(movie.Tracks.Count);
+        var classic = new List<TrackIndexResult>(movie.Tracks.Count);
         foreach (var track in movie.Tracks)
-            tracks.Add(SampleIndexBuilder.Build(track, source, budget, sink, limits, quota, movie.IsFragmented));
+            classic.Add(SampleIndexBuilder.Build(track, source, budget, sink, limits, quota, movie.IsFragmented));
+
+        var fragments = FragmentIndexer.Run(movie, tree, source, budget, sink, limits, quota, classic);
+        var tracks = fragments.Tracks;
 
         var timelines = new List<TrackTimeline>(tracks.Count);
         foreach (var track in tracks) timelines.Add(TrackTimeline.Build(track, movie.TimeScale));
 
-        return new IndexResult(tracks, timelines, sink.Freeze(), tracks.ConvertAll(t => t.Coverage));
+        var coverage = tracks.Select(t => t.Coverage).ToList();
+        if (fragments.Coverage is { } fragmentCoverage) coverage.Add(fragmentCoverage);
+        return new IndexResult(tracks, timelines, sink.Freeze(), coverage);
     }
 }

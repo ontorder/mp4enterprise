@@ -46,7 +46,7 @@ internal static class TestPipeline
         var structure = new FindingSink();
         var scan = BoxScanner.Scan(source, budget, structure);
         var movie = MovieParser.Parse(source, scan.Tree, budget, structure).Movie;
-        var index = IndexStage.Run(movie, source, budget, limits);
+        var index = IndexStage.Run(movie, scan.Tree, source, budget, limits);
 
         var validationSource = validateSource?.Invoke(source) ?? source;
         var context = new ValidationContext(scan.Tree, scan.Recognized, movie, index, validationSource, validateBudget ?? AnalysisBudget.Unlimited());

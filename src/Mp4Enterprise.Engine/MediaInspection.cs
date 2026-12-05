@@ -159,7 +159,7 @@ public sealed class MediaInspection : IDisposable
             current.Elapsed.TotalMilliseconds, current.Findings.CountAtLeast(Severity.Error),
             current.Findings.CountAtLeast(Severity.Warning) - current.Findings.CountAtLeast(Severity.Error),
             current.Findings.CountAtLeast(Severity.Info) - current.Findings.CountAtLeast(Severity.Warning), current.Movie.IsFragmented,
-            "Read-only container, sample timing, AVC headers and AAC configuration checks. No decoding, pixel-range validation or repair. Fragmented sample indexing is not implemented.");
+            "Read-only container, sample timing (moov tables and self-contained movie fragments), AVC headers and AAC configuration checks. No decoding, pixel-range validation or repair. Media segments are not joined with a separate initialization segment.");
         var tracks = current.Movie.Tracks.Select(t =>
         {
             var index = current.IndexOf(t.Ordinal)!;

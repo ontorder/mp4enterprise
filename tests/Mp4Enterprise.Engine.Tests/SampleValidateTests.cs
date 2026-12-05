@@ -46,11 +46,11 @@ public sealed class SampleValidateTests
     }
 
     [Fact]
-    public void A_sample_outside_the_media_data_of_a_fragmented_movie_is_not_judged()
+    public void A_sample_outside_the_media_data_of_a_fragmented_movie_is_judged_like_any_other()
     {
         var spec = new MovieSpec { Tracks = [TrackSpec.Video().Chunks(-500)], Fragmented = true };
 
-        ValidateAssert.Rules(TestPipeline.Run(spec.Build()));
+        ValidateAssert.Rules(TestPipeline.Run(spec.Build()), "table.offset-outside-mdat");
     }
 
     [Theory]

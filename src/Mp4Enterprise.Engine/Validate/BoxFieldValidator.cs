@@ -54,7 +54,7 @@ internal static class BoxFieldValidator
             context.Reader.ReadExact(node.PayloadOffset, payload);
             var box = new BoxContext(node.PayloadOffset, node.Key, sink, null);
             var entry = BoxInspection.Entry(tree, node, track);
-            var samples = track is null ? null : context.Index.ForTrack(track.Ordinal)?.Index.DeclaredCount;
+            var samples = track is null ? null : context.Index.ForTrack(track.Ordinal)?.Stats.DeclaredSamples;
             BoxDescribers.TryDescribe(node.TypeCode, parentType, payload, box, movie.IsQuickTime,
                 BoxInspection.Hints(node, movie, trackIds, entry, samples));
             if (isTrex)
