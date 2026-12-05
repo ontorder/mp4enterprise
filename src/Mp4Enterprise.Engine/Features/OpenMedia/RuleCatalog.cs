@@ -1,5 +1,8 @@
 using Mp4Enterprise.Engine.Assessment;
+using Mp4Enterprise.Engine.Codecs.Aac;
+using Mp4Enterprise.Engine.Codecs.Avc;
 using Mp4Enterprise.Engine.Formats.IsoBmff;
+using Mp4Enterprise.Engine.Formats.IsoBmff.Boxes;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
 using Mp4Enterprise.Engine.Validate;
 
@@ -32,7 +35,11 @@ internal sealed class RuleCatalog
         .. LayoutRules.All,
         .. MovieRules.All,
         .. TableRules.All,
-        .. TimeRules.All
+        .. TimeRules.All,
+        .. BoxDescriberRules.All,
+        .. AvcRules.All,
+        .. AacRules.All,
+        .. ColorRules.All
     ]);
 
     public IReadOnlyList<RuleInfo> All { get; }

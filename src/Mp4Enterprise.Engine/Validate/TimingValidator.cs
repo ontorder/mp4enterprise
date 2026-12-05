@@ -288,7 +288,7 @@ internal static class TimingValidator
         var declared = (UInt128)header.Duration;
         var difference = declared > expected ? declared - expected : expected - declared;
         if (difference <= tolerance) return;
-        // A tenth of a second or less changes nothing that can be seen or heard, and real muxers produce it.
+        // Keep small muxer discrepancies visible without treating them as proof of broken sample timing.
         var severity = difference <= movieScale / RoundingDivisor ? Severity.Info : Severity.Warning;
         sink.Report(TimeRules.DurationTkhdVsEdits, EntityKey.Box(header.BoxIndex),
             $"The track duration in tkhd of the {track.Name} is {Fmt.Dec(header.Duration)} ticks ({Fmt.Seconds128(declared, movieScale)}), but {basis} {Fmt.Dec128(expected)} ticks ({Fmt.Seconds128(expected, movieScale)}) in the movie timescale.{OverflowHint(expected, difference)}",

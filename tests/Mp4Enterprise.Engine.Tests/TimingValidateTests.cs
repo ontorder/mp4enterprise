@@ -226,7 +226,8 @@ public sealed class TimingValidateTests
     [Theory]
     [InlineData(1000UL, Severity.Info)]
     [InlineData(1001UL, Severity.Warning)]
-    [InlineData(800UL, Severity.Warning)]
+    [InlineData(800UL, Severity.Info)]
+    [InlineData(799UL, Severity.Warning)]
     public void A_track_duration_off_by_a_tenth_of_a_second_or_less_is_only_informational(ulong tkhd, Severity expected)
     {
         var analyzed = Run(TrackSpec.Video() with { Edits = Edts(0, new Edit(900, 0)), TkhdDuration = tkhd });

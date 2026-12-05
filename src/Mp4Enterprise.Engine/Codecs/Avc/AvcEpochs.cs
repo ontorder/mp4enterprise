@@ -1,0 +1,108 @@
+using Mp4Enterprise.Engine.Common;
+
+namespace Mp4Enterprise.Engine.Codecs.Avc;
+
+/// <summary>A parameter set NAL unit (header byte included) that arrived inside a sample, with the file offset of its header byte and, for an SPS, its parse.</summary>
+internal sealed record AvcStoredSet(byte[] Raw, long Offset, AvcSps? Sps = null)
+{
+    public bool IsSps => Raw.Length > 0 && AvcNal.TypeOf(Raw[0]) == AvcNal.Sps;
+}
+
+/// <summary>
+/// One generation of parameter sets: the sets of a sample entry's avcC (a root epoch, <see cref="Parent"/> = -1) or the sets of an
+/// earlier epoch plus the ones that arrived in-band since. Samples refer to an epoch by number.
+/// </summary>
+internal sealed class AvcEpoch
+{
+    public int Parent { get; init; } = -1;
+    /// <summary>1-based description index of the sample entry the chain starts from.</summary>
+    public ushort Entry { get; init; }
+    public List<AvcStoredSet> Added { get; } = [];
+    /// <summary>The SPS in force first in this epoch (the one added here, else the one inherited).</summary>
+    public AvcSps? Sps { get; set; }
+    /// <summary>First sample (0-based) that used this epoch, or -1.</summary>
+    public int FirstSample { get; set; } = -1;
+}
+
+internal sealed class AvcEpochTable(AnalysisBudget budget)
+{
+    public const int MaxEpochs = ushort.MaxValue;
+
+    private readonly List<AvcEpoch> epochs = [];
+    private readonly Dictionary<(int Parent, ulong Hash), int> derived = [];
+
+    public int Count => epochs.Count;
+    public AvcEpoch this[int index] => epochs[index];
+    /// <summary>True once an epoch could not be created (too many, or the state budget refused); the last epoch then stands in for the following ones.</summary>
+    public bool Overflowed { get; private set; }
+    public bool StateRefused { get; private set; }
+
+    public int AddRoot(ushort entry, AvcSps? sps)
+    {
+        if (epochs.Count >= MaxEpochs || !budget.TryReserveState(256))
+        {
+            Overflowed = true;
+            StateRefused |= epochs.Count < MaxEpochs;
+            return epochs.Count - 1;
+        }
+        epochs.Add(new AvcEpoch { Entry = entry, Sps = sps });
+        return epochs.Count - 1;
+    }
+
+    /// <summary>The epoch that follows <paramref name="parent"/> once <paramref name="sets"/> have arrived; an equal earlier derivation is reused.</summary>
+    public int Derive(int parent, IReadOnlyList<AvcStoredSet> sets, AvcSps? newSps)
+    {
+        var hash = Hash(sets);
+        if (derived.TryGetValue((parent, hash), out var found) && Same(epochs[found].Added, sets)) return found;
+
+        long cost = 256;
+        foreach (var set in sets) cost += set.Raw.Length * 2L + 64;
+        if (epochs.Count >= MaxEpochs)
+        {
+            Overflowed = true;
+            return parent;
+        }
+        if (!budget.TryReserveState(cost))
+        {
+            Overflowed = true;
+            StateRefused = true;
+            return parent;
+        }
+
+        var epoch = new AvcEpoch { Parent = parent, Entry = epochs[parent].Entry, Sps = newSps ?? epochs[parent].Sps };
+        epoch.Added.AddRange(sets);
+        epochs.Add(epoch);
+        derived[(parent, hash)] = epochs.Count - 1;
+        return epochs.Count - 1;
+    }
+
+    /// <summary>The epochs from the root of the chain down to <paramref name="epoch"/>.</summary>
+    public List<AvcEpoch> Chain(int epoch)
+    {
+        var chain = new List<AvcEpoch>();
+        var guard = 0;
+        for (var at = epoch; at >= 0 && at < epochs.Count && guard++ <= MaxEpochs; at = epochs[at].Parent)
+            chain.Add(epochs[at]);
+        chain.Reverse();
+        return chain;
+    }
+
+    private static ulong Hash(IReadOnlyList<AvcStoredSet> sets)
+    {
+        var hash = 14695981039346656037UL;
+        foreach (var set in sets)
+        {
+            foreach (var b in set.Raw) hash = (hash ^ b) * 1099511628211UL;
+            hash = (hash ^ 0xFF) * 1099511628211UL;
+        }
+        return hash;
+    }
+
+    private static bool Same(List<AvcStoredSet> a, IReadOnlyList<AvcStoredSet> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+            if (!a[i].Raw.AsSpan().SequenceEqual(b[i].Raw)) return false;
+        return true;
+    }
+}

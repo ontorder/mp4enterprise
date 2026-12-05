@@ -59,6 +59,7 @@ internal static class ValidateStage
 
         Isolated("layout", 0, coverage, () => coverage.Add(LayoutValidator.Run(context, sink)));
         Isolated(MovieValidator.Scope, 0, coverage, () => coverage.Add(MovieValidator.Run(context, sink)));
+        Isolated(BoxFieldValidator.Scope, 0, coverage, () => coverage.Add(BoxFieldValidator.Run(context, sink)));
 
         var movie = context.Movie;
         if (movie.MoovCount == 0 || movie.Tracks.Count == 0)

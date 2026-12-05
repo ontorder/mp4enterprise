@@ -1,5 +1,8 @@
 using Mp4Enterprise.Engine.Details;
+using Mp4Enterprise.Engine.Codecs.Aac;
+using Mp4Enterprise.Engine.Codecs.Avc;
 using Mp4Enterprise.Engine.Fields;
+using Mp4Enterprise.Engine.Formats.IsoBmff.Boxes;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
 
 namespace Mp4Enterprise.Engine.Features.OpenMedia;
@@ -11,5 +14,6 @@ namespace Mp4Enterprise.Engine.Features.OpenMedia;
 /// </summary>
 internal static class EngineHelp
 {
-    public static HelpCatalog Catalog { get; } = new([.. MovieHelp.All, .. DetailsHelp.All]);
+    public static HelpCatalog Catalog { get; } = new(
+        [.. MovieHelp.All, .. DetailsHelp.All, .. BoxHelp.All, .. AvcHelp.All, .. AacHelp.All]);
 }

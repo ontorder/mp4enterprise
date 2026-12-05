@@ -64,7 +64,15 @@ public sealed class MovieParserTests
             var stream = oracle[i];
             var timeBase = stream.GetProperty("time_base").GetString()!.Split('/');
             Assert.Equal(uint.Parse(timeBase[1]), track.TimeScale);
-            Assert.Equal(stream.GetProperty("codec_type").GetString() == "video" ? "vide" : "soun", track.HandlerType);
+            var handler = stream.GetProperty("codec_type").GetString() switch
+            {
+                "video" => "vide",
+                "audio" => "soun",
+                "subtitle" => "sbtl",
+                "data" when stream.GetProperty("codec_tag_string").GetString() == "tmcd" => "tmcd",
+                _ => throw new InvalidDataException($"No handler expectation for {fixture} stream {i}.")
+            };
+            Assert.Equal(handler, track.HandlerType);
             Assert.Equal(i + 1, track.Ordinal);
             Assert.NotEmpty(track.Entries);
             Assert.Equal(stream.GetProperty("codec_tag_string").GetString(), track.Entries[0].Type);
@@ -73,7 +81,7 @@ public sealed class MovieParserTests
                 Assert.Equal(stream.GetProperty("width").GetInt32(), track.Entries[0].Width);
                 Assert.Equal(stream.GetProperty("height").GetInt32(), track.Entries[0].Height);
             }
-            else
+            else if (track.IsAudio)
             {
                 Assert.Equal(int.Parse(stream.GetProperty("sample_rate").GetString()!), (int)track.Entries[0].SampleRate);
                 Assert.Equal(stream.GetProperty("channels").GetInt32(), track.Entries[0].ChannelCount);

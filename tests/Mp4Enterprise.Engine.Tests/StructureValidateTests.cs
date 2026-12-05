@@ -18,7 +18,7 @@ public sealed class StructureValidateTests
         var analyzed = Run(new MovieSpec());
 
         Assert.Empty(analyzed.Everything);
-        Assert.Equal(["chunk-layout/0", "layout/0", "movie-structure/0", "sample-positions/1", "timing/0", "timing/1"],
+        Assert.Equal(["box-fields/0", "chunk-layout/0", "layout/0", "movie-structure/0", "sample-positions/1", "timing/0", "timing/1"],
             analyzed.Validation.Coverage.Select(c => $"{c.Scope}/{c.Track}").Order(StringComparer.Ordinal));
         Assert.All(analyzed.Validation.Coverage, c => Assert.Equal(CoverageState.Complete, c.State));
     }

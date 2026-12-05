@@ -49,6 +49,8 @@ internal static class OpenMediaPipeline
         Say(progress, ValidateStage.Name, 0, StageEventKind.Finished, $"{Fmt(validation.Findings.Items.Count)} finding(s)");
 
         var bitstream = RunBitstream(movie, index, source, budget, options, registry, progress, token);
+        var colorFindings = new FindingSink();
+        var colorCoverage = ColorChecks.Run(movie, bitstream.Tracks, colorFindings);
 
         var coverage = new List<CoverageEntry>();
         coverage.AddRange(scan.Coverage);
@@ -56,8 +58,9 @@ internal static class OpenMediaPipeline
         coverage.AddRange(index.Coverage);
         coverage.AddRange(validation.Coverage);
         foreach (var track in bitstream.Tracks) coverage.AddRange(track.Coverage);
+        coverage.AddRange(colorCoverage);
 
-        var findings = FrozenFindings.Combine([structure.Freeze(), index.Findings, validation.Findings, bitstream.Findings]);
+        var findings = FrozenFindings.Combine([structure.Freeze(), index.Findings, validation.Findings, bitstream.Findings, colorFindings.Freeze()]);
         var statistics = index.Tracks.Select(TrackStatistics.Build).ToList();
         return new MediaSnapshot
         {

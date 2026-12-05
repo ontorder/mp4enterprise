@@ -127,7 +127,7 @@ public sealed class SampleValidateTests
     {
         var analyzed = Run(TrackSpec.Video() with { Dinf = ExternalDinf() });
 
-        ValidateAssert.Rules(analyzed);
+        ValidateAssert.Rules(analyzed, "movie.dref-external");
         ValidateAssert.Coverage(analyzed, "sample-positions", 1, CoverageState.Partial, "external-data");
         ValidateAssert.Coverage(analyzed, "chunk-layout", 0, CoverageState.Partial, "external-data");
         ValidateAssert.Coverage(analyzed, "timing", 1, CoverageState.Complete);

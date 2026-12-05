@@ -1,0 +1,189 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Mp4Enterprise.Contracts;
+using Mp4Enterprise.Core;
+using Mp4Enterprise.Engine.Assessment;
+using Mp4Enterprise.Engine.Details;
+using Mp4Enterprise.Engine.Features.IndexSamples;
+using Mp4Enterprise.Engine.Features.OpenMedia;
+using Mp4Enterprise.Engine.Fields;
+using Mp4Enterprise.Engine.IO;
+using Mp4Enterprise.Engine.Navigation;
+
+namespace Mp4Enterprise.Engine;
+
+/// <summary>Worker-facing facade. The process owns the source lease; clients exchange only bounded DTOs.</summary>
+public sealed class MediaInspection : IDisposable
+{
+    private readonly FileMediaSource source;
+    private readonly FileIdentity identity;
+    private readonly string revision = Guid.NewGuid().ToString("N");
+    private readonly Dictionary<OutlineView, OutlineTree> views = [];
+    private MediaSnapshot? snapshot;
+    private RowFormatter? formatter;
+    private InspectionReport? report;
+    private bool started;
+
+    public MediaInspection(string path)
+    {
+        source = new FileMediaSource(path);
+        try { identity = FileIdentity.Capture(source.Path); }
+        catch { source.Dispose(); throw; }
+    }
+
+    public InspectionReport Analyze(InspectionLimits limits, BitstreamMode mode,
+        IProgress<ProgressDto>? progress = null, CancellationToken token = default)
+    {
+        if (started) throw new InvalidOperationException("One analysis per source lease.");
+        started = true;
+        limits.Validate();
+        if (!Enum.IsDefined(mode)) throw new ArgumentException("Unsupported bitstream mode.");
+        var options = new AnalysisOptions
+        {
+            Bitstream = mode,
+            Timeout = TimeSpan.FromSeconds(limits.TimeoutSeconds),
+            MaxReadBytes = limits.MaxReadBytes,
+            MaxStateBytes = limits.MaxStateBytes,
+            LightBytesPerTrack = limits.LightBytesPerTrack,
+            Index = new IndexLimits(limits.MaxSamplesPerTrack, limits.MaxSamplesPerFile, limits.MaxChunksPerTrack)
+        };
+        snapshot = OpenMediaPipeline.Run(source, identity, options, AnalyzerRegistry.Default,
+            progress is null ? null : new ProgressAdapter(progress), token);
+        formatter = new RowFormatter(snapshot);
+        report = Project(limits, mode);
+        return report;
+    }
+
+    public int ExitCode(string failOn)
+    {
+        var current = Current();
+        if (current.State == InspectionState.Cancelled) return 5;
+        if (failOn is not ("none" or "warning" or "error")) throw new ArgumentException("Invalid failOn.");
+        if (failOn != "none" && current.Findings.CountAtLeast(failOn == "warning" ? Severity.Warning : Severity.Error, true) > 0) return 1;
+        if (current.Coverage.Any(c => c.State == CoverageState.Failed)) return 4;
+        return current.Coverage.Any(c => c.Degrades && c.State != CoverageState.Complete) ? 2 : 0;
+    }
+
+    public OutlinePageDto Outline(string command, string viewName, long version, long offset, int count,
+        string? keyText = null, CancellationToken token = default)
+    {
+        if (count is < 1 or > 200 || offset < 0) throw new ArgumentException("Invalid outline bounds.");
+        var current = Current();
+        var view = ParseView(viewName);
+        if (!views.TryGetValue(view, out var tree))
+        {
+            if (command != "outline.open") throw new ArgumentException("Open the view first.");
+            tree = new OutlineTree(OutlineViews.Create(current, view));
+            if (view != OutlineView.Findings) tree.Expand(EntityKey.File);
+            views.Add(view, tree);
+        }
+        if (command != "outline.open" && version != tree.Version) throw new ArgumentException("Stale view version.");
+        long selected = -1;
+        var outcome = "ok";
+        if (command is "outline.toggle" or "outline.locate")
+        {
+            if (!EntityKey.TryParse(keyText, out var key)) throw new ArgumentException("Invalid entity key.");
+            if (command == "outline.toggle")
+                outcome = tree.Toggle(key).Outcome.ToString();
+            else
+            {
+                var target = OutlineLocator.Resolve(current, view, key);
+                if (target is null) throw new ArgumentException("Entity is unavailable in this view.");
+                outcome = tree.Reveal(target.Value.Key, out selected).Outcome.ToString();
+                if (selected >= 0) offset = selected / count * count;
+            }
+        }
+        else if (command is not ("outline.open" or "outline.rows")) throw new ArgumentException("Unknown outline command.");
+        if (count is < 1 or > 200 || offset < 0 || offset > tree.RowCount)
+            throw new ArgumentException("Invalid outline bounds.");
+        var rows = new List<OutlineRowDto>(count);
+        var watch = Stopwatch.StartNew();
+        for (var i = offset; i < tree.RowCount && rows.Count < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (watch.Elapsed > TimeSpan.FromSeconds(2)) { outcome = "partial-deadline"; break; }
+            var row = tree.RowAt(i);
+            var cells = formatter!.Cells(row.Key);
+            rows.Add(new(row.Index, row.Key.ToString(), row.Depth, row.Expandable, row.Expanded,
+                cells.Label, cells.Time, cells.Offset, cells.Size, cells.Info, cells.Mark));
+        }
+        return new(viewName, tree.Version, tree.RowCount, offset, rows, outcome, selected);
+    }
+
+    public DetailsDto Details(string keyText, long firstRow, int count, int fieldOffset, CancellationToken token = default)
+    {
+        if (!EntityKey.TryParse(keyText, out var key) || firstRow < 0 || count is < 1 or > 200 || fieldOffset < 0)
+            throw new ArgumentException("Invalid details request.");
+        var current = Current();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        var page = new DetailsBuilder(current, source, identity.Verify).Build(new(key) { FirstRow = firstRow, Rows = count }, deadline.Token);
+        var all = page.Document.Sections.SelectMany(s => s.Rows.Select(r => (Section: s.Title, Row: r))).ToArray();
+        var fields = new List<FieldDto>();
+        var bytes = 0;
+        foreach (var (section, row) in all.Skip(fieldOffset).Take(200))
+        {
+            var item = new FieldDto(Clean(section), row.Depth, row.Path, Clean(row.Name), Clean(row.Raw), CleanOptional(row.Meaning),
+                row.Offset, row.Length, row.BitStart, row.BitLength, row.IsGroup, row.Mark, Help(row.Path));
+            bytes += JsonSerializer.SerializeToUtf8Bytes(item, WireJson.Options).Length;
+            if (bytes > 600_000) break;
+            fields.Add(item);
+        }
+        var findings = page.Findings.Select(f => Finding(current.Listed[(int)f.Key.A], (int)f.Key.A)).ToArray();
+        return new(keyText, Clean(page.Title), Clean(page.Subtitle), page.Status.ToString(), Clean(page.StatusText),
+            all.Length, fieldOffset, page.Document.Truncated || fieldOffset + fields.Count < all.Length,
+            fields, findings, page.Subject?.ToString(), Map(page.Help));
+    }
+
+    public HelpDto? Help(string id) => Map(EngineHelp.Catalog.Resolve(id));
+    public void RequireRevision(string? requested)
+    {
+        if (report is null || requested != revision) throw new ArgumentException("Unavailable or mismatched evidence revision.");
+    }
+
+    private InspectionReport Project(InspectionLimits limits, BitstreamMode mode)
+    {
+        var current = Current();
+        var summary = new InspectionSummary(revision, current.State, identity.Path, identity.Length, current.Tree.Count,
+            current.Movie.Tracks.Count, current.Index.Tracks.Sum(t => (long)t.Index.Count), current.BytesRead,
+            current.Elapsed.TotalMilliseconds, current.Findings.CountAtLeast(Severity.Error),
+            current.Findings.CountAtLeast(Severity.Warning) - current.Findings.CountAtLeast(Severity.Error),
+            current.Findings.CountAtLeast(Severity.Info) - current.Findings.CountAtLeast(Severity.Warning), current.Movie.IsFragmented,
+            "Read-only container, sample timing, AVC headers and AAC configuration checks. No decoding, pixel-range validation or repair. Fragmented sample indexing is not implemented.");
+        var tracks = current.Movie.Tracks.Select(t =>
+        {
+            var index = current.IndexOf(t.Ordinal)!;
+            var stats = current.StatisticsOf(t.Ordinal)!;
+            var analysis = current.AnalysisOf(t.Ordinal);
+            return new TrackDto(t.Ordinal, t.TrackId, t.HandlerType, string.Join(", ", t.Entries.Select(e => e.Type)),
+                t.TimeScale, index.Count, index.DeclaredCount, stats.Bytes, stats.DurationSeconds, analysis?.SamplesAnalyzed ?? 0,
+                analysis?.Facts.Select(f => new FactDto(f.Group, Clean(f.Name), Clean(f.Value), CleanOptional(f.Meaning))).ToArray() ?? []);
+        }).ToArray();
+        return new(summary, limits, mode, tracks,
+            current.Coverage.Select(c => new CoverageDto(c.Stage, c.Track, c.Scope, c.State.ToString(), c.Reason, c.Degrades, CleanOptional(c.Detail))).ToArray(),
+            current.Listed.Select(Finding).ToArray(),
+            RuleCatalog.Default.All.Select(r => new RuleDto(r.Id, r.Revision, r.DefaultSeverity, r.Basis, r.Title,
+                r.Explanation, r.WhatToCheck, r.Source is null ? null : r.Source.Standard + ": " + r.Source.Where)).ToArray(),
+            current.Producer.Select(p => new ProducerDto(p.Basis.ToString(), Clean(p.Name), Clean(p.Value), CleanOptional(p.Meaning))).ToArray());
+    }
+
+    private static FindingDto Finding(Finding f, int index) => new(EntityKey.FindingRow(index).ToString(),
+        f.RuleId, f.Severity, f.Basis, Clean(f.Message), f.Subject.ToString(), f.Offset, f.FieldPath, f.Count);
+    private static HelpDto? Map(HelpEntry? help) => help is null ? null : new(help.Id, help.Summary, help.Detail, help.Source);
+    private static string Clean(string text) => CellText.Clean(text, 1024);
+    private static string? CleanOptional(string? text) => text is null ? null : CellText.Clean(text, 1024);
+    private MediaSnapshot Current() => snapshot ?? throw new InvalidOperationException("Analysis is not complete.");
+    private static OutlineView ParseView(string name) => name switch
+    {
+        "media" => OutlineView.Media, "gop" => OutlineView.Gop, "boxes" => OutlineView.Boxes,
+        "findings" => OutlineView.Findings, _ => throw new ArgumentException("Unknown view.")
+    };
+
+    private sealed class ProgressAdapter(IProgress<ProgressDto> target) : IProgress<StageEvent>
+    {
+        public void Report(StageEvent value) => target.Report(new(value.Stage, value.Track,
+            value.Kind.ToString(), Clean(value.Message), value.Fraction));
+    }
+
+    public void Dispose() => source.Dispose();
+}

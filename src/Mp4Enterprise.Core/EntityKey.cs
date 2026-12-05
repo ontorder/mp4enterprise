@@ -25,7 +25,8 @@ public readonly record struct EntityKey(EntityKind Kind, long A = 0, long B = 0)
     public static EntityKey Gop(int track, long group) => new(EntityKind.Gop, track, group);
 
     /// <summary>1-based track ordinal for keys that live inside a track; 0 otherwise.</summary>
-    public int TrackOrdinal => Kind is EntityKind.Track or EntityKind.Second or EntityKind.Chunk or EntityKind.Sample or EntityKind.Gop ? (int)A : 0;
+    public int TrackOrdinal => Kind is EntityKind.Track or EntityKind.Second or EntityKind.Chunk or EntityKind.Sample or EntityKind.Gop
+        && A is >= 1 and <= int.MaxValue ? (int)A : 0;
 
     public override string ToString() => Kind switch
     {

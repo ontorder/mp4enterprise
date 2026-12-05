@@ -456,7 +456,7 @@ public sealed class SampleIndexTests
             long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) ? value : long.MinValue;
 
         var streams = new Dictionary<int, List<Packet>>();
-        foreach (var line in File.ReadLines(TestFiles.Fixture(Path.GetFileNameWithoutExtension(fixture) + ".packets.csv")))
+        foreach (var line in File.ReadLines(TestFiles.Fixture(Path.GetFileNameWithoutExtension(fixture) + ".raw.packets.csv")))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             var f = line.Split(',');
@@ -487,15 +487,16 @@ public sealed class SampleIndexTests
             var index = track.Index;
             Assert.Equal(packets!.Count, index.Count);
 
-            // ffprobe subtracts the edit list's media_time from every timestamp: the shift must be one constant.
-            var shift = index.Dts(0) - packets[0].Dts;
+            // FFmpeg rebases negative-ctts tracks even with edits disabled; DTS and CTS can shift independently.
+            var dtsShift = index.Dts(0) - packets[0].Dts;
+            var ctsShift = index.Cts(0) - packets[0].Pts;
             for (var i = 0; i < packets.Count; i++)
             {
                 var where = $"{fixture} track {track.Track.Ordinal} sample {i + 1}";
                 Assert.True(packets[i].Size == index.Size(i), $"size of {where}");
                 Assert.True(packets[i].Pos == index.Offset(i), $"offset of {where}");
-                Assert.True(shift == index.Dts(i) - packets[i].Dts, $"dts of {where}");
-                Assert.True(shift == index.Cts(i) - packets[i].Pts, $"pts of {where}");
+                Assert.True(dtsShift == index.Dts(i) - packets[i].Dts, $"dts of {where}");
+                Assert.True(ctsShift == index.Cts(i) - packets[i].Pts, $"pts of {where}");
                 Assert.True(packets[i].Key == index.IsSync(i), $"sync flag of {where}");
                 if (i < packets.Count - 1) Assert.True(packets[i].Duration == index.Duration(i), $"duration of {where}");
             }

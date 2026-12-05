@@ -13,18 +13,22 @@ public sealed record LogOptions
 
 public sealed record InspectionRequest
 {
-    public int SchemaVersion { get; init; } = 1;
+    public int SchemaVersion { get; init; } = 2;
     public required string JobId { get; init; }
     public string Operation { get; init; } = "inspect";
     public required string InputPath { get; init; }
     public string? ResultPath { get; init; }
-    public ScanLimits Limits { get; init; } = new();
+    public InspectionLimits Limits { get; init; } = new();
+    public BitstreamMode Bitstream { get; init; } = BitstreamMode.Light;
+    public string FailOn { get; init; } = "error";
     public required LogOptions Logging { get; init; }
 
     public void Validate(bool batch)
     {
-        if (SchemaVersion != 1 || Operation != "inspect")
-            throw new ArgumentException("Only schema 1 and operation 'inspect' are supported.");
+        if (SchemaVersion != 2 || Operation != "inspect")
+            throw new ArgumentException("Only schema 2 and operation 'inspect' are supported.");
+        if (!Enum.IsDefined(Bitstream) || FailOn is not ("error" or "warning" or "none"))
+            throw new ArgumentException("Unsupported bitstream mode or failOn threshold.");
         if (string.IsNullOrWhiteSpace(JobId) || JobId.Length > 100 ||
             JobId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
             throw new ArgumentException("JobId must contain 1-100 ASCII letters, digits, '-' or '_'.");
@@ -50,7 +54,7 @@ public sealed record InspectionRequest
             throw new ArgumentException("Paths must be absolute.");
         if (path.Length > 32760 || path.Length < 3 || !char.IsAsciiLetter(path[0]) ||
             path[1] != ':' || path[2] != '\\' || path.AsSpan(2).Contains(':'))
-            throw new ArgumentException("Phase 1 supports local Windows drive-letter file paths, not UNC/device paths or alternate streams.");
+            throw new ArgumentException("Only local Windows drive-letter file paths are supported, not UNC/device paths or alternate streams.");
         foreach (var part in path[3..].Split(['\\', '/']))
         {
             var name = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
@@ -63,29 +67,39 @@ public sealed record InspectionRequest
 }
 
 public sealed record JobResult(int SchemaVersion, string JobId, string Status,
-    InspectionSnapshot? Inspection, string? Error);
+    InspectionReport? Inspection, string? Error)
+{
+    public int ExitCode { get; init; }
+}
 
 public sealed record WorkerRequest
 {
-    public int SchemaVersion { get; init; } = 1;
+    public int SchemaVersion { get; init; } = 2;
     public required string RequestId { get; init; }
     public required string Command { get; init; }
     public InspectionRequest? Job { get; init; }
-    public int Offset { get; init; }
+    public long Offset { get; init; }
     public int Count { get; init; } = 100;
     public string? RevisionId { get; init; }
     public string? OutputPath { get; init; }
+    public string View { get; init; } = "media";
+    public string? Key { get; init; }
+    public long ViewVersion { get; init; }
+    public int FieldOffset { get; init; }
 }
 
 public sealed record WorkerResponse
 {
-    public int SchemaVersion { get; init; } = 1;
+    public int SchemaVersion { get; init; } = 2;
     public required string RequestId { get; init; }
     public required string Status { get; init; }
     public string? Error { get; init; }
     public InspectionSummary? Summary { get; init; }
-    public IReadOnlyList<BoxHeader>? Boxes { get; init; }
-    public IReadOnlyList<Finding>? Findings { get; init; }
+    public IReadOnlyList<FindingDto>? Findings { get; init; }
+    public OutlinePageDto? Outline { get; init; }
+    public DetailsDto? Details { get; init; }
+    public HelpDto? Help { get; init; }
+    public ProgressDto? Progress { get; init; }
 }
 
 public sealed record LogEvent(int SchemaVersion, DateTimeOffset Timestamp, int ProcessId,

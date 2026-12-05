@@ -1,6 +1,8 @@
 using Mp4Enterprise.Engine.Features.OpenMedia;
+using Mp4Enterprise.Engine.Codecs.Avc;
 using Mp4Enterprise.Engine.Fields;
 using Mp4Enterprise.Engine.Formats.IsoBmff;
+using Mp4Enterprise.Engine.Formats.IsoBmff.Boxes;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
 
 namespace Mp4Enterprise.Engine.Details;
@@ -62,6 +64,7 @@ internal static class BoxFields
         new MovieBoxDescriber(),
         new TableBoxDescriber(),
         new SampleEntryDescriber(),
+        new ExtendedBoxDescriber(),
         new ContainerDescriber()
     ];
 
@@ -85,6 +88,38 @@ internal static class BoxFields
         recorder.Note("This tool does not decode the fields of this box; its first bytes are shown as they are in the file.");
         recorder.Section("Bytes");
         HexPreview.Record(request.Context, recorder, request.Node.PayloadOffset, request.Node.PayloadSize, RawPreviewBytes);
+    }
+}
+
+internal sealed class ExtendedBoxDescriber : IBoxDescriber
+{
+    public bool TryDescribe(BoxFieldRequest request)
+    {
+        var node = request.Node;
+        var isAvc = node.TypeCode == Fcc.Of("avcC");
+        if (!isAvc && BoxDescribers.Find(node.TypeCode, request.ParentType) is null) return false;
+        request.Recorder.Section("Fields");
+        var entry = BoxInspection.Entry(request.Snapshot.Tree, node, request.Track);
+        var box = request.Box;
+        if (isAvc)
+        {
+            request.Recorder.Enter("avcC", "AVC decoder configuration");
+            AvcDecoderConfig.Parse(request.Payload, box, entry?.Type);
+            request.Recorder.Leave();
+        }
+        else
+        {
+            var movie = request.Snapshot.Movie;
+            var trackIds = movie.Tracks.Select(t => t.TrackId).ToHashSet();
+            var samples = request.Track is { } track ? request.Snapshot.IndexOf(track.Ordinal)?.DeclaredCount : null;
+            var hints = BoxInspection.Hints(node, movie, trackIds, entry, samples,
+                request.Context.Request.FirstRow, request.Context.Rows);
+            BoxDescribers.TryDescribe(node.TypeCode, request.ParentType,
+                BoxInspection.PrefixOnly(node.TypeCode) ? [] : request.Payload, box, movie.IsQuickTime, hints);
+        }
+        if (!BoxInspection.PrefixOnly(node.TypeCode) && !request.PayloadComplete)
+            request.Recorder.Note("Only the first 1 MiB of this payload is shown; fields beyond that limit are unavailable.");
+        return true;
     }
 }
 

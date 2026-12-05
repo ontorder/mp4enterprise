@@ -1,4 +1,6 @@
 using Mp4Enterprise.Engine.Codecs;
+using Mp4Enterprise.Engine.Codecs.Aac;
+using Mp4Enterprise.Engine.Codecs.Avc;
 
 namespace Mp4Enterprise.Engine.Features.OpenMedia;
 
@@ -18,5 +20,5 @@ internal sealed class AnalyzerRegistry(IReadOnlyList<ICodecAnalyzer> analyzers)
         return null;
     }
 
-    private static List<ICodecAnalyzer> BuiltIn() => [];
+    private static List<ICodecAnalyzer> BuiltIn() => [new AvcAnalyzer(), new AacAnalyzer()];
 }
