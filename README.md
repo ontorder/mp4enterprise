@@ -14,8 +14,8 @@ tables, compressed packets, frames, color, playback, or repair anything.
 
 ## Build and run
 
-Requires Windows x64, the .NET 10 SDK selected by `global.json` for development,
-and .NET 10 Desktop Runtime for the framework-dependent GUI.
+Requires Windows x64, the .NET 11 SDK selected by `global.json` for development,
+and .NET 11 Desktop Runtime for the framework-dependent GUI.
 
 ```powershell
 dotnet build Mp4Enterprise.slnx -c Release
@@ -34,6 +34,8 @@ Compatibility target: **Windows 10 22H2 x64**. Development/integration checks
 were performed on Windows 11 build 26200. Windows 10 target-machine qualification,
 RDP performance and long-session resource measurements are still pending; this
 is not a claim of Microsoft's support for that Windows edition.
+.NET 11 is an STS release; its [supported Windows versions](https://github.com/dotnet/core/blob/main/release-notes/11.0/supported-os.md)
+do not include Windows 10 22H2. That compatibility target remains unqualified.
 
 ## Headless inspection
 

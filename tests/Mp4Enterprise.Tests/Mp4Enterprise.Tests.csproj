@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -34,13 +34,13 @@
   </ItemGroup>
   <Target Name="CopyWorker" AfterTargets="Build">
     <ItemGroup>
-      <WorkerFiles Include="..\..\src\Mp4Enterprise.Worker\bin\$(Configuration)\net10.0\*" />
+      <WorkerFiles Include="..\..\src\Mp4Enterprise.Worker\bin\$(Configuration)\net11.0\*" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerFiles)" DestinationFolder="$(OutDir)worker" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="CopyDesktop" AfterTargets="Build">
     <ItemGroup>
-      <DesktopFiles Include="..\..\src\Mp4Enterprise.WinForms\bin\$(Configuration)\net10.0-windows\**\*" />
+      <DesktopFiles Include="..\..\src\Mp4Enterprise.WinForms\bin\$(Configuration)\net11.0-windows\**\*" />
     </ItemGroup>
     <Copy SourceFiles="@(DesktopFiles)" DestinationFiles="@(DesktopFiles->'$(OutDir)desktop\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>

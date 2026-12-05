@@ -6,7 +6,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -18,7 +18,7 @@
 
   <Target Name="CopyWorker" AfterTargets="Build">
     <ItemGroup>
-      <WorkerFiles Include="..\Mp4Enterprise.Worker\bin\$(Configuration)\net10.0\*" />
+      <WorkerFiles Include="..\Mp4Enterprise.Worker\bin\$(Configuration)\net11.0\*" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerFiles)" DestinationFolder="$(OutDir)worker" SkipUnchangedFiles="true" />
   </Target>

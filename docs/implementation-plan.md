@@ -13,7 +13,7 @@ Revised 2026-11-01 for process-only integration, logging and decoded color check
 |---|---|---|
 | Desktop | Confirmed C# / WinForms, flat low-RDP controls, hideable preview | Already fixed |
 | Windows 10 | Confirmed target: Windows 10 22H2 x64; actual target-machine qualification pending | Support claim and release acceptance |
-| Runtime/CPU | .NET 10 LTS / x64 implemented; smoke-test actual Windows 10 target before support claims | Target qualification |
+| Runtime/CPU | .NET 11 STS / x64 selected; Windows 10 22H2 is not in Microsoft's .NET 11 support matrix; target-machine qualification remains pending | Target qualification |
 | Process isolation | External integration and GUI media work use a separate windowless process, not hosted media DLLs | S01; native-tool containment cannot wait for frame preview |
 | Job transport | Recommend versioned UTF-8 request/result files; local duplex pipe for GUI queries; no base64/stdin requirement | S01 protocol and launch spike |
 | Logging | Same structured event schema in GUI/headless; selectable stdout/file, application/media categories | S01 including startup/invalid-request/sink failure |

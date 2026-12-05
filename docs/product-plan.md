@@ -238,8 +238,8 @@ means recovery percentage is unknown, not 100%.
 
 ## 7. Confirmed direction and remaining decisions
 
-The user confirmed **Windows 10 22H2 x64**. The first implementation uses .NET 10
-LTS; verify it on that target before claiming compatibility. Microsoft's current
+The user confirmed **Windows 10 22H2 x64**. The implementation now targets .NET 11
+STS (upgraded from .NET 10 LTS); verify it on that target before claiming compatibility. Microsoft's current
 support tables distinguish specific Windows 10 LTSC/Enterprise releases; runtime compatibility and vendor
 support are not interchangeable. Do not silently substitute Windows 11 only.
 
