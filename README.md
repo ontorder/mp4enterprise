@@ -89,20 +89,29 @@ additions, and a request without the member behaves exactly as before.
 | `ffprobe.sha256`, `ffmpeg.sha256` | Optional pin. An executable whose bytes hash differently is not run (`tool-identity-mismatch`). |
 | `probe` | `off` (default), `streams`, or `packets` (streams plus every packet, compared with the sample index). |
 | `decode` | `off` (default), `sampled`, or `full`. Needs both executables: FFprobe matches tracks to streams. |
-| `sampleWindows`, `sampleWindowSeconds` | Sampled decode: windows per track (default 5, 1-64) and their length in seconds (default 2, 1-600), spread from the start to the end of the stream. |
-| `toolTimeoutSeconds`, `stallSeconds` | Longest single tool run (default 600) and longest time without progress (default 30). The job's `limits.timeoutSeconds` also applies. |
+| `sampleWindows`, `sampleWindowSeconds` | Sampled decode: windows per track (default 5, 1-64) and their length in seconds (default 2, 1-600), spread from the first to the last timestamp FFprobe reports for the stream. A stream need not start at zero, and no value is assumed for one the tool did not print. |
+| `toolTimeoutSeconds`, `stallSeconds` | Longest single tool run, identifying the tool included (default 600), and longest time without progress (default 30). The job's `limits.timeoutSeconds` also applies. |
 
 What the result records and how to read it:
 
 - **Tool identity.** Each executable is hashed (SHA-256), asked for its version
   banner, build configuration and library versions and, for FFmpeg, its decodable
-  codecs, and is held open against replacement while the job runs. A missing file,
-  a different program or a pin mismatch leaves the tool unavailable with a reason;
-  the checks that need it are reported as skipped, degrading coverage.
+  codecs, and is held open against replacement from then until the job ends. This
+  happens inside the job, when the tool is first needed, within
+  `toolTimeoutSeconds` and the job's remaining time; nothing is read or run before.
+  A missing file, a different program, a pin mismatch or a tool that does not
+  identify itself in time (`tool-timeout`) leaves the tool unavailable with a
+  reason; the checks that need it are reported as skipped, degrading coverage. A
+  tool the job never got to is listed as `not-identified`.
 - **Every run.** Purpose, exact argument list, how it ended (`Exited`, `TimedOut`,
-  `Stalled`, `Cancelled`, `OutputLimit`, `StartFailed`), exit code, duration, output
-  byte counts and the first stderr lines. An exit code of zero is one observation
-  about the run, not a verdict about the media.
+  `Stalled`, `Cancelled`, `OutputLimit`, `OutputIncomplete`, `StartFailed`), exit
+  code, duration, output byte counts and the first stderr lines (for decode runs,
+  the first lines above info level). An exit code of zero is one observation about
+  the run, not a verdict about the media. `OutputIncomplete` means the process
+  exited while something it had started kept its output open, so the output was
+  not read to its end; such a run carries no exit code and is never treated as
+  finished. A run that wrote more than its limit is `OutputLimit` even when the
+  process had already exited.
 - **Streams and packets.** A stream is matched to a track only by a track ID that
   exactly one stream and one track carry; anything else stays unmatched and is
   neither compared nor decoded (`probe.stream-unassociated`). Packets are compared
@@ -110,20 +119,33 @@ What the result records and how to read it:
   ignored and only when every sample of the track is indexed; a different count is
   reported instead of a cascade of shifted mismatches. A value the tool did not
   print, or a sample whose sample entry the file does not declare, is not judged.
-  Timestamps are not compared.
+  Timestamps are not compared. Exit code zero does not make a listing complete:
+  output that was not understood, a record that never closes, or a stream listing
+  without its closing format record is `tool-output-malformed` partial coverage,
+  and its records are neither compared with the tracks nor used to pick streams.
 - **Decode.** FFmpeg decodes one stream at a time into its null output with its
   default error concealment. Lines at error or warning level and concealment
   notices become findings (`decode.error-messages`, `decode.warning-messages`,
   `decode.concealment-reported`); messages of the discarding output stage are
-  counted separately and are not findings. In a window that starts inside the
-  stream, error lines are reported as warnings because some stem from starting there.
+  counted separately and are not findings (filters and the null output count as
+  that stage). A sample window is requested by stream timestamp
+  (`-seek_timestamp 1 -ss`), so it lands in the stream wherever the file's
+  timestamps start. In a window that starts inside the stream, error lines are
+  reported as warnings because some stem from starting there.
 - **Coverage, not verdicts.** A full decode that finished is `Complete` coverage
   whose text ends "This is not proof that the data is undamaged." A sampled decode
   is `Partial` with reason `sampled` (not degrading: it did what was asked) and
-  says that everything outside the windows was not decoded. A run that timed out,
-  stalled, crashed, exited non-zero, was cancelled or exited without reporting the
-  end of the stream is degrading partial coverage with that reason. There is no
-  "passed" field anywhere in the result.
+  says that everything outside the windows was not decoded. It reports the frames
+  and output time the tool said it produced, not the seconds that were asked for:
+  a window that ends without a frame or any output time shows nothing about its
+  range and makes the coverage degrading (`window-without-output`), as does a
+  whole-stream decode without output (`no-output`). Windows are not placed when
+  the tool's first timestamp, duration and time base give no range
+  (`duration-not-reported`, `stream-times-unusable`). A run that timed out,
+  stalled, crashed, exited non-zero, was cancelled, left its output unread
+  (`tool-output-incomplete`) or exited without reporting the end of the stream is
+  degrading partial coverage with that reason. There is no "passed" field anywhere
+  in the result.
 
 In the GUI, **External checks** (off by default, chosen per session) selects the
 mode for the next file opened; **FFmpeg folder...** names the folder holding
@@ -215,7 +237,12 @@ is not implemented; logs can contain local paths and should be handled according
   `limits.maxSamplesPerFile` packets. Each process lives in a kill-on-close job and
   is terminated with its children at the tool time limit, at the job's remaining
   time, after `stallSeconds` without progress (a repeated progress block is a
-  heartbeat, not progress), when it floods a pipe, or on cancellation. At most 256
+  heartbeat, not progress), when it floods a pipe (the limit is checked again once
+  an exited process's output has been drained), or on cancellation. A process that
+  exits while one it started still holds its output is waited for only for what is
+  left of its allowance, at most two seconds; what it left behind is terminated and
+  the run is not a finished one. Identifying a tool (hash, `-version`, `-codecs`)
+  is bounded by the same limits. At most 256
   streams are kept and 256 decode runs started per job. This is containment of a
   misbehaving tool, not a security sandbox: the tool runs with the worker's rights.
   Not covered: hardware decoders, decoded-pixel or audio-level checks, frame hashes,

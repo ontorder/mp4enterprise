@@ -56,15 +56,9 @@ internal sealed class InspectionSession : IAsyncDisposable
             ExternalToolsPlan? plan = null;
             if (request.ExternalTools is { } external && (external.Probe != ProbeMode.Off || external.Decode != DecodeMode.Off))
             {
-                // Identify the configured executables first: their hash and version are logged before either touches the file.
-                tools = FfmpegTools.Open(ToolPath(external.Ffprobe), external.Decode != DecodeMode.Off ? ToolPath(external.Ffmpeg) : null, cancellation.Token);
-                foreach (var tool in new[] { tools.Prober?.Availability, tools.Decoder?.Availability })
-                {
-                    if (tool?.Identity is { } identity)
-                        await log.WriteAsync("media", "info", "tool-identified", $"{identity.VersionLine}; sha256 {identity.Sha256}; {identity.Path}");
-                    else if (tool is not null)
-                        await log.WriteAsync("media", "warning", "tool-unavailable", $"{tool.Role} at {tool.Path}: {tool.Reason}. {tool.Detail}");
-                }
+                // Nothing is read or run here: the analysis identifies each executable when it first needs it, inside its own
+                // time limits and cancellation, and names the build in its progress events before the tool touches the file.
+                tools = FfmpegTools.Open(ToolPath(external.Ffprobe), external.Decode != DecodeMode.Off ? ToolPath(external.Ffmpeg) : null);
                 plan = new ExternalToolsPlan
                 {
                     Probe = external.Probe,
@@ -78,6 +72,13 @@ internal sealed class InspectionSession : IAsyncDisposable
                 };
             }
             var snapshot = Inspector.Analyze(request.Limits, request.Bitstream, new ProgressSink(this), cancellation.Token, plan);
+            foreach (var tool in snapshot.ExternalTools?.Tools ?? [])
+            {
+                if (tool.Available)
+                    await log.WriteAsync("media", "info", "tool-identified", $"{tool.VersionLine}; sha256 {tool.Sha256}; {tool.Path}");
+                else
+                    await log.WriteAsync("media", "warning", "tool-unavailable", $"{tool.Role} at {tool.Path}: {tool.Reason}. {tool.Detail}");
+            }
             foreach (var finding in snapshot.Findings.Take(200))
                 await log.WriteAsync("media", finding.Severity.ToString().ToLowerInvariant(), finding.RuleId,
                     finding.Offset is { } at ? $"Offset {at}: {finding.Message}" : finding.Message);

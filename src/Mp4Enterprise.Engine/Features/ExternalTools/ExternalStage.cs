@@ -33,13 +33,18 @@ internal sealed record StreamRecord(ProbeStream Stream, int Track, string Associ
     public PacketTotals? Packets { get; init; }
 }
 
-/// <summary>One decode run of one track. <see cref="StartSeconds"/> is null for a run over the whole stream.</summary>
+/// <summary>
+/// One decode run of one track. <see cref="StartSeconds"/> is null for a run over the whole stream; otherwise it is a
+/// timestamp in the stream's own timeline, which need not start at zero.
+/// </summary>
 internal sealed record DecodeRecord(int Track, int StreamIndex, double? StartSeconds, double? DurationSeconds, DecodeOutcome Outcome, int RunIndex)
 {
-    /// <summary>The run started inside the stream, so messages may stem from starting there.</summary>
-    public bool Seeked => StartSeconds is > 0;
+    /// <summary>The run started after the stream's first timestamp, so messages may stem from starting there.</summary>
+    public bool Seeked { get; init; }
     /// <summary>The tool exited with code zero and said it reached the end of the requested range.</summary>
     public bool Finished => Outcome.Run.ExitedZero && Outcome.ReachedEnd;
+    /// <summary>The run finished and the tool reported decoded output. A finished run without output shows nothing about the range.</summary>
+    public bool Decoded => Finished && Outcome.ProducedOutput;
 }
 
 /// <summary>
@@ -101,7 +106,7 @@ internal static class ExternalStage
         List<CoverageEntry> coverage = [new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Skipped, reason)];
         if (plan.Probe == ProbeMode.Packets) coverage.Add(new CoverageEntry(ProbeStage, 0, PacketsScope, CoverageState.Skipped, reason));
         if (plan.Decode != DecodeMode.Off) coverage.Add(new CoverageEntry(DecodeStage, 0, DecodeScope, CoverageState.Skipped, reason));
-        return new ExternalResult { Probe = plan.Probe, Decode = plan.Decode, Tools = Tools(plan), Coverage = coverage };
+        return new ExternalResult { Probe = plan.Probe, Decode = plan.Decode, Tools = Configured(plan).Select(NotIdentified).ToList(), Coverage = coverage };
     }
 
     public static ExternalResult Run(ExternalToolsPlan? plan, MovieModel movie, IndexResult index, string path, AnalysisBudget budget,
@@ -112,13 +117,16 @@ internal static class ExternalStage
         return new Runner(plan, movie, index, path, budget, maxPackets, progress).Run();
     }
 
-    private static IReadOnlyList<ToolAvailability> Tools(ExternalToolsPlan plan)
+    /// <summary>The executables this analysis was given for what it was asked to do.</summary>
+    private static IEnumerable<IExternalTool> Configured(ExternalToolsPlan plan)
     {
-        List<ToolAvailability> tools = [];
-        if (plan.Prober is { } prober) tools.Add(prober.Availability);
-        if (plan.Decode != DecodeMode.Off && plan.Decoder is { } decoder) tools.Add(decoder.Availability);
-        return tools;
+        if (plan.Prober is { } prober) yield return prober;
+        if (plan.Decode != DecodeMode.Off && plan.Decoder is { } decoder) yield return decoder;
     }
+
+    /// <summary>A configured tool the analysis never got to: nothing was read or run, so nothing is claimed about it.</summary>
+    private static ToolAvailability NotIdentified(IExternalTool tool) =>
+        new(tool.Role, tool.Path, null, "not-identified", "The analysis ended before this tool was needed; the executable was neither read nor run.");
 
     private sealed class Runner(ExternalToolsPlan plan, MovieModel movie, IndexResult index, string path, AnalysisBudget budget,
         long maxPackets, IProgress<StageEvent>? progress)
@@ -127,6 +135,7 @@ internal static class ExternalStage
         private readonly List<CoverageEntry> coverage = [];
         private readonly List<ToolRunRecord> runs = [];
         private readonly List<DecodeRecord> decodes = [];
+        private readonly Dictionary<IExternalTool, ToolAvailability> identified = new(ReferenceEqualityComparer.Instance);
         private List<StreamRecord> streams = [];
         private ProbeFormat? format;
         private bool cancelled;
@@ -140,7 +149,7 @@ internal static class ExternalStage
             {
                 Probe = plan.Probe,
                 Decode = plan.Decode,
-                Tools = Tools(plan),
+                Tools = Configured(plan).Select(tool => identified.TryGetValue(tool, out var known) ? known : NotIdentified(tool)).ToList(),
                 Runs = runs,
                 Streams = streams,
                 Format = format,
@@ -156,9 +165,9 @@ internal static class ExternalStage
         /// <summary>True when FFprobe listed the streams and exited cleanly, so stream numbers and the track matching can be relied on for the later runs.</summary>
         private bool ProbeStreams()
         {
-            if (Unavailable(plan.Prober?.Availability, "FFprobe") is { } missing)
+            if (plan.Prober is not { } prober)
             {
-                coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Skipped, missing.Reason) { Detail = missing.Detail });
+                coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Skipped, "tool-not-configured") { Detail = NotConfigured("FFprobe") });
                 return false;
             }
             if (Stop() is { } stop)
@@ -166,8 +175,12 @@ internal static class ExternalStage
                 coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Skipped, stop));
                 return false;
             }
-            var prober = plan.Prober!;
-            var identity = prober.Availability.Identity!;
+            if (Unusable(prober, "FFprobe") is { } missing)
+            {
+                coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Skipped, missing.Reason) { Detail = missing.Detail });
+                return false;
+            }
+            var identity = identified[prober].Identity!;
             Say(ProbeStage, 0, StageEventKind.Started, $"{Named(identity)}: listing the streams");
             var collector = new StreamCollector();
             var timeout = Allowance();
@@ -182,6 +195,13 @@ internal static class ExternalStage
                 coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Partial, Reason(outcome.Run, timeout))
                 { Detail = $"FFprobe {Ended(outcome.Run, timeout)} while listing the streams; its stream list is not used for the other external checks." });
                 ReportFailure(ExternalRules.ProbeFailed, EntityKey.File, "FFprobe", "listing the streams", outcome.Run);
+                return false;
+            }
+            // An exit code of zero does not make the listing whole: the output must also have been understood to its end.
+            if ((Malformed(outcome) ?? (format is null ? "it printed no format record, which closes a complete listing" : null)) is { } malformed)
+            {
+                coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Partial, "tool-output-malformed")
+                { Detail = $"FFprobe exited with code 0 while listing the streams, but {malformed}. Its stream list is not known to be complete and is not used for the other external checks." });
                 return false;
             }
             if (outcome.Run.StderrLines > 0)
@@ -256,7 +276,9 @@ internal static class ExternalStage
             streams = counter.Apply(streams);
             Say(ProbeStage, 0, StageEventKind.Finished, $"ffprobe {Ended(outcome.Run, timeout)}; {Fmt(counter.Total)} packet(s)");
 
-            var complete = outcome.Run.ExitedZero && !outcome.PacketLimitReached;
+            // Output that was not understood, or that stops inside a record, is not an empty or a shorter listing: it is an unknown one.
+            var malformed = outcome.Run.ExitedZero && !outcome.PacketLimitReached ? Malformed(outcome) : null;
+            var complete = outcome.Run.ExitedZero && !outcome.PacketLimitReached && malformed is null;
             if (complete)
             {
                 if (outcome.Run.StderrLines > 0)
@@ -271,14 +293,16 @@ internal static class ExternalStage
             }
             else
             {
-                var reason = outcome.PacketLimitReached ? "packet-limit" : Reason(outcome.Run, timeout);
+                var reason = outcome.PacketLimitReached ? "packet-limit" : malformed is not null ? "tool-output-malformed" : Reason(outcome.Run, timeout);
                 coverage.Add(new CoverageEntry(ProbeStage, 0, PacketsScope, CoverageState.Partial, reason)
                 {
                     Detail = outcome.PacketLimitReached
                         ? $"FFprobe was stopped after {Fmt(counter.Total)} packet(s), the packet limit of this analysis; the counts are lower bounds and are not compared with the tracks."
+                        : malformed is not null
+                        ? $"FFprobe exited with code 0 after {Fmt(counter.Total)} readable packet record(s), but {malformed}. The packets are not known to be all of them; the counts are lower bounds and are not compared with the tracks."
                         : $"FFprobe {Ended(outcome.Run, timeout)} after {Fmt(counter.Total)} packet(s); the counts are lower bounds and are not compared with the tracks."
                 });
-                if (!outcome.PacketLimitReached)
+                if (!outcome.PacketLimitReached && malformed is null)
                     ReportFailure(ExternalRules.ProbeFailed, EntityKey.File, "FFprobe", "reading the packets", outcome.Run);
             }
             foreach (var record in streams.Where(s => s.Track > 0)) CrossCheck(record, complete);
@@ -331,7 +355,15 @@ internal static class ExternalStage
 
         private void Decode(bool streamsKnown)
         {
-            if (Unavailable(plan.Decoder?.Availability, "FFmpeg") is { } missing)
+            if (plan.Decoder is not { } decoder)
+            {
+                coverage.Add(new CoverageEntry(DecodeStage, 0, DecodeScope, CoverageState.Skipped, "tool-not-configured") { Detail = NotConfigured("FFmpeg") });
+                return;
+            }
+            // The decoder is identified even when nothing can be decoded, so the report says which build was configured;
+            // but not once the analysis has to stop, because identifying it reads and runs the executable.
+            var stop = Stop();
+            if (stop is null && Unusable(decoder, "FFmpeg") is { } missing)
             {
                 coverage.Add(new CoverageEntry(DecodeStage, 0, DecodeScope, CoverageState.Skipped, missing.Reason) { Detail = missing.Detail });
                 return;
@@ -342,8 +374,13 @@ internal static class ExternalStage
                 { Detail = "Nothing was decoded: the tracks could not be matched to streams because FFprobe's stream list is unavailable." });
                 return;
             }
-            var decoder = plan.Decoder!;
-            Say(DecodeStage, 0, StageEventKind.Started, $"{Named(decoder.Availability.Identity!)}: {(plan.Decode == DecodeMode.Full ? "full" : "sampled")} decode");
+            if (stop is not null)
+            {
+                coverage.Add(new CoverageEntry(DecodeStage, 0, DecodeScope, CoverageState.Skipped, stop)
+                { Detail = $"Nothing was decoded ({stop.Replace('-', ' ')}); FFmpeg was not started." });
+                return;
+            }
+            Say(DecodeStage, 0, StageEventKind.Started, $"{Named(identified[decoder].Identity!)}: {(plan.Decode == DecodeMode.Full ? "full" : "sampled")} decode");
             foreach (var track in movie.Tracks) coverage.Add(DecodeTrack(decoder, track));
             Say(DecodeStage, 0, StageEventKind.Finished, cancelled ? "Cancelled" : $"{Fmt(decodes.Count)} decode run(s)");
         }
@@ -370,34 +407,61 @@ internal static class ExternalStage
             if (decodes.Count >= MaxDecodeRuns)
                 return Skip("decode-run-limit", true, $"{Capital(track.Name)} was not decoded: this analysis starts at most {Fmt(MaxDecodeRuns)} decode runs.");
 
-            var windows = plan.Decode == DecodeMode.Sampled ? Windows(record.Stream) : null;
-            if (plan.Decode == DecodeMode.Sampled && windows is null)
+            if (plan.Decode != DecodeMode.Sampled) return DecodeWhole(decoder, track, record, false);
+            if (record.Stream.DurationTs is null)
                 return Skip("duration-not-reported", true,
                     $"{Capital(track.Name)} was not decoded: FFprobe reported no duration for the stream, so sample windows cannot be placed. Request a full decode instead.");
-            return windows is { Count: > 0 } ? DecodeWindows(decoder, track, record, windows) : DecodeWhole(decoder, track, record, windows is not null);
+            if (Timeline(record.Stream) is not { } span)
+                return Skip("stream-times-unusable", true,
+                    $"{Capital(track.Name)} was not decoded: sample windows are placed between the stream's first timestamp and its end, and FFprobe's values " +
+                    $"(first timestamp {Printed(record.Stream.StartPts)}, duration {Printed(record.Stream.DurationTs)}, time base {Printed(record.Stream.TimeBaseNumerator)}/{Printed(record.Stream.TimeBaseDenominator)}) " +
+                    "do not give such a range. No value was assumed in their place. Request a full decode instead.");
+            var windows = Windows(span);
+            return windows.Count > 0 ? DecodeWindows(decoder, track, record, span, windows) : DecodeWhole(decoder, track, record, true);
         }
 
-        /// <summary>The window starts in seconds from the start of the file, in whole milliseconds; empty when the windows would cover the whole stream anyway; null when the tool reported no duration.</summary>
-        private List<double>? Windows(ProbeStream stream)
+        /// <summary>
+        /// The stretch of the stream's own timeline, in seconds, in which sample windows are placed: from the first timestamp
+        /// FFprobe reported to its duration read as an end timestamp. A stream does not have to start at zero (a fragmented
+        /// file can start at any decode time), so nothing is assumed for a value that was not printed. For a stream that does
+        /// not start before zero this stretch lies inside the stream whether the tool means "duration" as an end or as a
+        /// length; every window is still checked for decoded output afterwards. Null when the values give no such stretch.
+        /// </summary>
+        private static (double Start, double End)? Timeline(ProbeStream stream)
         {
-            if (stream.DurationTs is not { } ticks || stream.TimeBaseNumerator is not > 0 || stream.TimeBaseDenominator is not > 0 || ticks <= 0) return null;
-            var seconds = (double)ticks * stream.TimeBaseNumerator.Value / stream.TimeBaseDenominator.Value;
-            if (!double.IsFinite(seconds) || seconds <= 0) return null;
-            if (plan.SampleWindows * plan.SampleWindowSeconds >= seconds) return [];
+            if (stream.StartPts is not { } first || stream.DurationTs is not { } last ||
+                stream.TimeBaseNumerator is not > 0 || stream.TimeBaseDenominator is not > 0) return null;
+            var unit = (double)stream.TimeBaseNumerator.Value / stream.TimeBaseDenominator.Value;
+            var (start, end) = (first * unit, last * unit);
+            return double.IsFinite(start) && double.IsFinite(end) && end > start ? (start, end) : null;
+        }
+
+        /// <summary>The window starts as timestamps of the stream, in whole milliseconds; empty when the windows would cover the whole stretch anyway.</summary>
+        private List<double> Windows((double Start, double End) span)
+        {
+            var length = span.End - span.Start;
+            if (plan.SampleWindows * plan.SampleWindowSeconds >= length) return [];
             var starts = new List<double>(plan.SampleWindows);
             for (var i = 0; i < plan.SampleWindows; i++)
-                starts.Add(plan.SampleWindows == 1 ? 0 : Math.Round((seconds - plan.SampleWindowSeconds) * i / (plan.SampleWindows - 1), 3));
+                starts.Add(Math.Round(span.Start + (plan.SampleWindows == 1 ? 0 : (length - plan.SampleWindowSeconds) * i / (plan.SampleWindows - 1)), 3));
             return starts;
         }
 
+        private static string Printed(long? value) => value is { } printed ? printed.ToString(CultureInfo.InvariantCulture) : "not reported";
+
         private CoverageEntry DecodeWhole(IDecodeBackend decoder, TrackModel track, StreamRecord record, bool sampledCoversAll)
         {
-            var (run, timeout) = DecodeOnce(decoder, track, record, null);
+            var (run, timeout) = DecodeOnce(decoder, track, record, null, false);
             var why = sampledCoversAll ? " The requested sample windows span the whole stream, so it was decoded in full." : "";
             if (!run.Finished)
                 return new CoverageEntry(DecodeStage, track.Ordinal, DecodeScope, CoverageState.Partial, Reason(run.Outcome, timeout))
                 {
                     Detail = $"FFmpeg {Ended(run.Outcome, timeout)} while decoding {track.Name}{Progress(run.Outcome)}; the rest of the stream was not decoded. {Said(run.Outcome)}"
+                };
+            if (!run.Decoded)
+                return new CoverageEntry(DecodeStage, track.Ordinal, DecodeScope, CoverageState.Partial, "no-output")
+                {
+                    Detail = $"FFmpeg reached the end of {track.Name} without reporting a decoded frame or any output time, so nothing is known to have been decoded. {Said(run.Outcome)}"
                 };
             return new CoverageEntry(DecodeStage, track.Ordinal, DecodeScope, CoverageState.Complete, "complete", false)
             {
@@ -405,43 +469,65 @@ internal static class ExternalStage
             };
         }
 
-        private CoverageEntry DecodeWindows(IDecodeBackend decoder, TrackModel track, StreamRecord record, List<double> starts)
+        /// <summary>
+        /// Decodes the windows and reports what the tool said it decoded, not what was asked of it: a window that finishes
+        /// without a frame or any output time shows nothing about its range and is not counted as decoded.
+        /// </summary>
+        private CoverageEntry DecodeWindows(IDecodeBackend decoder, TrackModel track, StreamRecord record, (double Start, double End) span, List<double> starts)
         {
-            var done = 0;
+            var finished = 0;
             string? failure = null;
-            DecodeOutcome? last = null;
-            long errors = 0, warnings = 0, concealment = 0;
+            List<double> empty = [];
+            long errors = 0, warnings = 0, concealment = 0, frames = 0, microseconds = 0;
             foreach (var start in starts)
             {
                 if (Stop() is { } stop) { failure = stop; break; }
                 if (decodes.Count >= MaxDecodeRuns) { failure = "decode-run-limit"; break; }
-                var (run, timeout) = DecodeOnce(decoder, track, record, start);
-                last = run.Outcome;
+                var (run, timeout) = DecodeOnce(decoder, track, record, start, start > span.Start);
                 errors += run.Outcome.Errors;
                 warnings += run.Outcome.Warnings;
                 concealment += run.Outcome.Concealment;
                 if (!run.Finished) { failure = Reason(run.Outcome, timeout); break; }
-                done++;
+                finished++;
+                if (!run.Decoded) { empty.Add(start); continue; }
+                frames += run.Outcome.Frames ?? 0;
+                microseconds += run.Outcome.OutTimeMicroseconds ?? 0;
             }
-            var seconds = starts.Count * plan.SampleWindowSeconds;
+            var decoded = finished - empty.Count;
+            List<string> parts = [];
+            if (frames > 0) parts.Add($"{Fmt(frames)} frame(s)");
+            if (microseconds > 0) parts.Add($"{Num(microseconds / 1_000_000.0)} s of output time");
+            var output = parts.Count == 0 ? "" : " (" + string.Join(", ", parts) + " in all)";
+            var windows = $"{Fmt(starts.Count)} window(s) of {Num(plan.SampleWindowSeconds)} s";
+            var placed = $"The windows were placed between {Num(span.Start)} s and {Num(span.End)} s of the stream's own timeline.";
+            var without = empty.Count == 0 ? "" :
+                $" {Fmt(empty.Count)} ended without a decoded frame or any output time (at {string.Join(", ", empty.Take(MaxMessageEvidence).Select(at => Num(at) + " s"))}" +
+                $"{(empty.Count > MaxMessageEvidence ? ", ..." : "")}), so nothing is known to have been decoded there.";
             var said = errors + warnings + concealment == 0
-                ? "The decoder reported no errors or warnings in them."
-                : $"The decoder logged {Lines(errors)} at error level, {Lines(warnings)} at warning level and {Lines(concealment)} about concealment in them; see the findings.";
+                ? "The decoder reported no errors or warnings in the runs."
+                : $"The decoder logged {Lines(errors)} at error level, {Lines(warnings)} at warning level and {Lines(concealment)} about concealment in the runs; see the findings.";
+            // The first sentences carry what was and was not decoded: views that shorten the text keep those.
             if (failure is not null)
                 return new CoverageEntry(DecodeStage, track.Ordinal, DecodeScope, CoverageState.Partial, failure)
                 {
-                    Detail = $"Sampled decode of {track.Name} stopped after {Fmt(done)} of {Fmt(starts.Count)} window(s) ({failure.Replace('-', ' ')}). {said} Everything outside the finished windows was not decoded."
+                    Detail = $"Sampled decode of {track.Name} stopped ({failure.Replace('-', ' ')}): {Fmt(decoded)} of {windows} produced decoded output{output}.{without} Everything else was not decoded. {said} {placed}"
+                };
+            if (empty.Count > 0)
+                return new CoverageEntry(DecodeStage, track.Ordinal, DecodeScope, CoverageState.Partial, "window-without-output")
+                {
+                    Detail = $"Sampled decode of {track.Name}: only {Fmt(decoded)} of {windows} produced decoded output{output}.{without} " +
+                        $"Everything else was not decoded, and this is not proof that the decoded parts are undamaged. {said} {placed}"
                 };
             return new CoverageEntry(DecodeStage, track.Ordinal, DecodeScope, CoverageState.Partial, "sampled", false)
             {
-                Detail = $"Sampled decode of {track.Name}: {Fmt(starts.Count)} window(s) of {Num(plan.SampleWindowSeconds)} s, about {Num(seconds)} s in all, were decoded. {said} " +
-                    "Everything outside the windows was not decoded, and this is not proof that the decoded parts are undamaged."
+                Detail = $"Sampled decode of {track.Name}: {windows}, each with decoded output{output}. " +
+                    $"Everything outside the windows was not decoded, and this is not proof that the decoded parts are undamaged. {said} {placed}"
             };
         }
 
-        private (DecodeRecord Record, TimeSpan Timeout) DecodeOnce(IDecodeBackend decoder, TrackModel track, StreamRecord record, double? start)
+        private (DecodeRecord Record, TimeSpan Timeout) DecodeOnce(IDecodeBackend decoder, TrackModel track, StreamRecord record, double? start, bool seeked)
         {
-            var where = start is { } at ? $"window at {Num(at)} s" : "whole stream";
+            var where = start is { } at ? $"window at timestamp {Num(at)} s" : "whole stream";
             Say(DecodeStage, track.Ordinal, StageEventKind.Started, $"Decoding {track.Name} ({record.Stream.CodecName}), {where}");
             var timeout = Allowance();
             var request = new DecodeRequest(path, record.Stream.Index, timeout, plan.StallTimeout)
@@ -451,7 +537,7 @@ internal static class ExternalStage
             };
             var outcome = decoder.Decode(request, budget.Token);
             Record("decode", track.Ordinal, outcome.Run);
-            var result = new DecodeRecord(track.Ordinal, record.Stream.Index, request.StartSeconds, request.DurationSeconds, outcome, runs.Count - 1);
+            var result = new DecodeRecord(track.Ordinal, record.Stream.Index, request.StartSeconds, request.DurationSeconds, outcome, runs.Count - 1) { Seeked = seeked };
             decodes.Add(result);
             Say(DecodeStage, track.Ordinal, StageEventKind.Finished,
                 $"ffmpeg {Ended(outcome.Run, timeout)}; {Lines(outcome.Errors)} at error level, {Lines(outcome.Warnings)} at warning level");
@@ -463,7 +549,7 @@ internal static class ExternalStage
         {
             var outcome = record.Outcome;
             var subject = EntityKey.Track(track.Ordinal);
-            var where = record.StartSeconds is { } at ? $"the window at {Num(at)} s of {track.Name}" : track.Name;
+            var where = record.StartSeconds is { } at ? $"the window at timestamp {Num(at)} s of {track.Name}" : track.Name;
             if (outcome.Errors > 0)
                 sink.Report(ExternalRules.DecodeErrors, subject,
                     $"FFmpeg logged {Lines(outcome.Errors)} at error level while decoding {where}: {Top(outcome, DecodeMessageKind.Error)}" +
@@ -543,6 +629,7 @@ internal static class ExternalStage
             ToolEnd.Stalled => "tool-stalled",
             ToolEnd.Cancelled => "cancelled",
             ToolEnd.OutputLimit => "tool-output-limit",
+            ToolEnd.OutputIncomplete => "tool-output-incomplete",
             ToolEnd.StartFailed => "tool-start-failed",
             _ => run.Crashed ? "tool-crashed" : "tool-exit-nonzero"
         };
@@ -558,7 +645,8 @@ internal static class ExternalStage
             ToolEnd.TimedOut => $"was stopped at the time limit of {Num(timeout.TotalSeconds)} s",
             ToolEnd.Stalled => $"was stopped after {Num(plan.StallTimeout.TotalSeconds)} s without progress",
             ToolEnd.Cancelled => "was cancelled",
-            ToolEnd.OutputLimit => "was stopped because it wrote more output than this analysis accepts",
+            ToolEnd.OutputLimit => "wrote more output than this analysis accepts",
+            ToolEnd.OutputIncomplete => "exited, but its output could not be read to the end because a process it had started kept the output open",
             ToolEnd.StartFailed => "could not be started" + (run.Detail is { Length: > 0 } detail ? $" ({detail})" : ""),
             _ => run.Crashed ? $"crashed (exit code 0x{unchecked((uint)run.ExitCode!.Value):X8})"
                 : run.ExitCode == 0 ? "exited with code 0" : $"exited with code {run.ExitCode?.ToString(CultureInfo.InvariantCulture)}"
@@ -586,14 +674,32 @@ internal static class ExternalStage
         private void Say(string stage, int track, StageEventKind kind, string message) =>
             progress?.Report(new StageEvent(stage, track, kind, message));
 
-        private static (string Reason, string Detail)? Unavailable(ToolAvailability? availability, string tool)
+        private static string NotConfigured(string tool) => $"{tool} is needed for this check but no executable was configured.";
+
+        /// <summary>
+        /// Identifies the tool the first time it is needed, inside the analysis and within what one tool run may take, and
+        /// says why it cannot be used when it cannot. Identification reads and runs the executable, so it is bounded like
+        /// every other run; a tool that does not identify itself in time is not used.
+        /// </summary>
+        private (string Reason, string Detail)? Unusable(IExternalTool tool, string name)
         {
-            if (availability is null) return ("tool-not-configured", $"{tool} is needed for this check but no executable was configured.");
+            if (!identified.TryGetValue(tool, out var availability))
+            {
+                availability = tool.Identify(Allowance(), plan.StallTimeout, budget.Token);
+                identified.Add(tool, availability);
+                if (!availability.Available && availability.Reason == "cancelled") cancelled = true;
+            }
             if (availability.Available) return null;
-            return (availability.Reason ?? "tool-unavailable",
-                $"{tool} at '{availability.Path}' cannot be used ({(availability.Reason ?? "tool-unavailable").Replace('-', ' ')})" +
+            var reason = availability.Reason ?? "tool-unavailable";
+            return (reason, $"{name} at '{availability.Path}' cannot be used ({reason.Replace('-', ' ')})" +
                 (availability.Detail is { Length: > 0 } detail ? $": {detail}" : ".") + " The check did not run.");
         }
+
+        /// <summary>Why the records of an exit-zero probe run are not known to be all of them, or null when the output was understood to its end.</summary>
+        private static string? Malformed(ProbeOutcome outcome) =>
+            outcome.EndedInsideRecord ? "its output ended inside a record"
+            : outcome.IgnoredLines > 0 ? $"{Lines(outcome.IgnoredLines)} of its output could not be read as part of a record"
+            : null;
     }
 
     /// <summary>Keeps the stream and format records of the first probe run.</summary>

@@ -279,12 +279,16 @@ segments, traf sample groups, sidx/mfra cross-checks, encrypted fragments and
 Windows/runtime release target before claiming deployment compatibility.
 Isolated decode validation (S09) is implemented as an optional, explicitly
 requested check: recorded tool/build identity (SHA-256, version banner,
-configuration, decodable codecs, optional pin), streamed and bounded output,
+configuration, decodable codecs, optional pin) established inside the analysis
+under its time limits, streamed and bounded output,
 time-limit/stall/flood/crash/cancellation containment in an owned job, stream
 matching by unique track ID only, a packet-by-packet cross-check of FFprobe
 against the native index, and full versus sampled decode coverage. A decode
 without messages is complete coverage that says it is not proof of undamaged
-data; it is never a finding-free "pass". Still outside S09: hardware decoders,
+data; it is never a finding-free "pass". Exit code zero alone completes nothing:
+probe output must have been understood to its end, a tool's pipes must have been
+drained, and a decode must have reported output. Sample windows are placed in the
+stream's own timeline and counted only when they produced output. Still outside S09: hardware decoders,
 decoded-pixel/audio-level checks (S22), frame access (S11), timestamp
 comparison with FFprobe, remux ports, and pinning the integration tests to one
 committed FFmpeg build (they run against whichever build is present and are

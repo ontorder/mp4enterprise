@@ -198,15 +198,17 @@ internal static class FilePage
         foreach (var decode in external.Decodes)
         {
             var o = decode.Outcome;
-            var where = decode.StartSeconds is { } start ? $"window at {Fmt.Num(start)} s ({Fmt.Num(decode.DurationSeconds ?? 0)} s)" : "whole stream";
+            var where = decode.StartSeconds is { } start ? $"window at timestamp {Fmt.Num(start)} s ({Fmt.Num(decode.DurationSeconds ?? 0)} s)" : "whole stream";
             var said = o.Errors + o.Warnings + o.Concealment == 0
                 ? "no errors or warnings reported"
                 : $"{CellText.Plural(o.Errors, "error line")}, {CellText.Plural(o.Warnings, "warning line")}, {Fmt.Dec(o.Concealment)} about concealment";
-            var ran = decode.Finished ? "the tool reached the end of the range" : "the tool did NOT reach the end of the range";
+            var ran = !decode.Finished ? "the tool did NOT reach the end of the range"
+                : decode.Decoded ? "the tool reached the end of the range"
+                : "the tool reached the end of the range WITHOUT reporting any decoded output";
             var output = o.Frames is { } frames ? $"; {CellText.Plural(frames, "frame")} output" : "";
             recorder.Field("external.decode", $"Track {Fmt.Dec(decode.Track)} decode, {where}", said, PageText.Safe($"{ran}{output}; not proof that the data is undamaged"));
             if (o.Errors > 0 && !decode.Seeked) recorder.Mark(Severity.Error);
-            else if (o.Errors + o.Warnings + o.Concealment > 0 || !decode.Finished) recorder.Mark(Severity.Warning);
+            else if (o.Errors + o.Warnings + o.Concealment > 0 || !decode.Decoded) recorder.Mark(Severity.Warning);
         }
     }
 

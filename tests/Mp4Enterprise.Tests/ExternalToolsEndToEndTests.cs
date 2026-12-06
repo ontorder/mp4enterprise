@@ -118,7 +118,7 @@ public sealed class ExternalToolsWorkerTests
         public CoverageDto[] Coverage(string stage) => Report.Coverage.Where(c => c.Stage == stage).ToArray();
     }
 
-    private static async Task<Job> RunAsync(TestFiles files, string fixture, ExternalToolOptions external, string failOn = "error")
+    private static async Task<Job> RunAsync(TestFiles files, string fixture, ExternalToolOptions external, string failOn = "error", InspectionLimits? limits = null)
     {
         var request = new InspectionRequest
         {
@@ -126,6 +126,7 @@ public sealed class ExternalToolsWorkerTests
             InputPath = files.Write("input " + fixture, TestFiles.FixtureBytes(fixture)),
             ResultPath = files.PathFor("result.json"),
             FailOn = failOn,
+            Limits = limits ?? new(),
             Logging = new() { Destination = "file", Path = files.PathFor("log.jsonl") },
             ExternalTools = external
         };
@@ -254,6 +255,90 @@ public sealed class ExternalToolsWorkerTests
         // The probe that could run did run.
         Assert.Equal(("Complete", "complete"), (job.Coverage("probe")[0].State, job.Coverage("probe")[0].Reason));
     }
+
+    // ---- review round 2 ----
+
+    [Fact]
+    public async Task A_decode_whose_output_was_held_open_by_a_leftover_process_is_not_complete_coverage()
+    {
+        using var files = new TestFiles();
+        using var tools = new FakeTools();
+        tools.Write("streams.txt", OneAudioStream);
+        tools.Script("ffprobe", "outfile streams.txt");
+        // The tool says it finished and exits with code zero, but a process it started keeps its output open.
+        tools.Script("ffmpeg", """
+            child child.pid
+            out frame=1
+            out out_time_us=40000
+            out progress=end
+            exit 0
+            """);
+        var options = new ExternalToolOptions { Decode = DecodeMode.Full, ToolTimeoutSeconds = 1, StallSeconds = 1, Ffprobe = new() { Path = tools.Ffprobe }, Ffmpeg = new() { Path = tools.Ffmpeg } };
+        var job = await RunAsync(files, "aac_only.m4a", options);
+
+        Assert.Equal((2, InspectionState.Partial), (job.Exit, job.Report.Summary.State));
+        var entry = Assert.Single(job.Coverage("decode"));
+        Assert.Equal(("Partial", "tool-output-incomplete", true), (entry.State, entry.Reason, entry.Degrades));
+        Assert.DoesNotContain("not proof", entry.Detail);
+        var run = Assert.Single(job.External.Runs, r => r.Purpose == "decode");
+        Assert.Equal(("OutputIncomplete", null), (run.End, run.ExitCode));
+        Assert.Contains("still held its output", run.Detail);
+        // It was not waited for beyond the second the run was allowed, plus the time to terminate what was left.
+        Assert.InRange(run.ElapsedMilliseconds, 0, 4000);
+    }
+
+    [Theory]
+    [InlineData("out not-ffprobe-output", "1 line of its output could not be read as part of a record")]
+    [InlineData("out [PACKET]\nout stream_index=0\nout size=500\nout pos=100", "its output ended inside a record")]
+    public async Task Packet_output_that_is_garbage_or_stops_inside_a_record_is_incomplete_coverage(string packets, string why)
+    {
+        using var files = new TestFiles();
+        using var tools = new FakeTools();
+        tools.Write("streams.txt", OneAudioStream);
+        tools.Script("ffprobe", "outfile streams.txt", packets: packets);
+        var job = await RunAsync(files, "aac_only.m4a", new() { Probe = ProbeMode.Packets, Ffprobe = new() { Path = tools.Ffprobe } });
+
+        Assert.Equal((2, InspectionState.Partial), (job.Exit, job.Report.Summary.State));
+        var entry = Assert.Single(job.Coverage("probe"), c => c.Scope == "packets");
+        Assert.Equal(("Partial", "tool-output-malformed", true), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Contains(why, entry.Detail);
+        var check = Assert.Single(job.Coverage("probe"), c => c.Scope == "packet-cross-check");
+        Assert.Equal(("Skipped", "probe-incomplete"), (check.State, check.Reason));
+        // The run itself is recorded as it was: it exited with code zero. No packet count is reported as a difference.
+        Assert.Equal(("Exited", 0), (job.External.Runs[1].End, job.External.Runs[1].ExitCode));
+        Assert.DoesNotContain(job.Report.Findings, f => f.RuleId.StartsWith("probe.packet", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_tool_that_is_slow_to_identify_itself_is_stopped_at_the_configured_limit_and_makes_the_job_partial()
+    {
+        using var files = new TestFiles();
+        using var tools = new FakeTools();
+        tools.Write("streams.txt", OneAudioStream);
+        // Two seconds to answer "-version", with one second allowed for the analysis and one for any tool run.
+        tools.Script("ffprobe", "pid ran.pid\noutfile streams.txt", version: "sleep 2000\n" + FakeTools.Version("ffprobe"));
+        var options = new ExternalToolOptions { Probe = ProbeMode.Streams, ToolTimeoutSeconds = 1, StallSeconds = 1, Ffprobe = new() { Path = tools.Ffprobe } };
+        var job = await RunAsync(files, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 1 });
+
+        Assert.Equal((2, InspectionState.Partial), (job.Exit, job.Report.Summary.State));
+        var tool = Assert.Single(job.External.Tools);
+        Assert.Equal(("ffprobe", false, "tool-timeout", null), (tool.Role, tool.Available, tool.Reason, tool.Sha256));
+        Assert.Contains("within the 1 s allowed for identifying the tool", tool.Detail);
+        var entry = Assert.Single(job.Coverage("probe"));
+        Assert.Equal(("Skipped", "tool-timeout", true), (entry.State, entry.Reason, entry.Degrades));
+        // The tool was never run on the file.
+        Assert.Empty(job.External.Runs);
+        Assert.False(File.Exists(tools.PathFor("ran.pid")));
+        Assert.Equal("warning", Assert.Single(job.Events, e => e.Code == "tool-unavailable").Level);
+        Assert.DoesNotContain(job.Events, e => e.Code == "tool-identified");
+
+        // The same tool answering at once, under the same limits.
+        using var promptFiles = new TestFiles();
+        tools.Script("ffprobe", "outfile streams.txt");
+        var prompt = await RunAsync(promptFiles, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 1 });
+        Assert.Equal((0, true), (prompt.Exit, Assert.Single(prompt.External.Tools).Available));
+        Assert.Equal(("Complete", "complete"), (prompt.Coverage("probe")[0].State, prompt.Coverage("probe")[0].Reason));
+    }
 }
 
 /// <summary>Where a real FFmpeg build for the comparison tests is, if there is one. Nothing is downloaded and PATH is not searched.</summary>
@@ -300,7 +385,7 @@ public sealed class RealFfmpegTheoryAttribute : TheoryAttribute
 /// <summary>Identifies the real tools once for all tests of the class and holds them for that long.</summary>
 public sealed class RealFfmpegTools : IDisposable
 {
-    private readonly FfmpegTools? tools = RealFfmpeg.Bin is null ? null : FfmpegTools.Open(new FfmpegToolPath(RealFfmpeg.Ffprobe), new FfmpegToolPath(RealFfmpeg.Ffmpeg));
+    private readonly FfmpegTools? tools = RealFfmpeg.Bin is null ? null : FfmpegTools.Open(new FfmpegToolPath(RealFfmpeg.Ffprobe), new FfmpegToolPath(RealFfmpeg.Ffmpeg)).Identified();
 
     public IProbeBackend Prober => tools!.Prober!;
     public IDecodeBackend Decoder => tools!.Decoder!;
@@ -343,7 +428,7 @@ public sealed class RealFfmpegTests(RealFfmpegTools tools) : IClassFixture<RealF
     [RealFfmpegFact]
     public void The_real_tools_identify_themselves()
     {
-        foreach (var availability in new[] { tools.Prober.Availability, tools.Decoder.Availability })
+        foreach (var availability in new[] { tools.Prober.Availability(), tools.Decoder.Availability() })
         {
             var identity = availability.Identity!;
             Assert.Equal(availability.Role, identity.Program);
@@ -429,5 +514,106 @@ public sealed class RealFfmpegTests(RealFfmpegTools tools) : IClassFixture<RealF
         Assert.Equal(("Skipped", "streams-unavailable"), (report.Coverage.Single(c => c.Stage == "decode").State, report.Coverage.Single(c => c.Stage == "decode").Reason));
         Assert.Empty(report.ExternalTools!.Decodes);
         Assert.Equal(InspectionState.Partial, report.Summary.State);
+    }
+
+    /// <summary>
+    /// Encodes 2.4 s of a test pattern into a fragmented MP4 and moves the decode time of every fragment (tfdt) by
+    /// <paramref name="offsetSeconds"/>: the file a recorder writes when it joins a stream that is already running.
+    /// </summary>
+    private static string Fragmented(TestFiles files, string name, int offsetSeconds)
+    {
+        var path = files.PathFor(name);
+        var start = new System.Diagnostics.ProcessStartInfo(RealFfmpeg.Ffmpeg) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        foreach (var argument in new[]
+        {
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25", "-t", "2.4", "-c:v", "mpeg4",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof+skip_trailer", "-f", "mp4", path
+        })
+            start.ArgumentList.Add(argument);
+        using (var process = System.Diagnostics.Process.Start(start)!)
+        {
+            var errors = process.StandardError.ReadToEnd();
+            Assert.True(process.WaitForExit(60_000), "ffmpeg did not finish writing the test file.");
+            Assert.True(process.ExitCode == 0, errors);
+        }
+
+        var data = File.ReadAllBytes(path);
+        uint timescale = 0;
+        var fragments = 0;
+        void Walk(int from, int to)
+        {
+            for (var at = from; at + 8 <= to;)
+            {
+                var size = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(at));
+                var type = Encoding.ASCII.GetString(data, at + 4, 4);
+                if (size < 8 || at + size > to) break;
+                if (type is "moov" or "trak" or "mdia" or "moof" or "traf") Walk(at + 8, at + size);
+                else if (type == "mdhd") timescale = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(at + (data[at + 8] == 1 ? 28 : 20)));
+                else if (type == "tfdt")
+                {
+                    Assert.Equal(1, data[at + 8]);
+                    var time = data.AsSpan(at + 12, 8);
+                    System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(time,
+                        System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(time) + (ulong)offsetSeconds * timescale);
+                    fragments++;
+                }
+                at += size;
+            }
+        }
+        Walk(0, data.Length);
+        Assert.True(timescale > 0 && fragments > 1, "The generated file is not the fragmented file this test needs.");
+        File.WriteAllBytes(path, data);
+        return path;
+    }
+
+    [RealFfmpegTheory]
+    [InlineData(100)]
+    [InlineData(0)]
+    public void Sample_windows_of_a_fragmented_file_are_decoded_wherever_its_timestamps_start(int offsetSeconds)
+    {
+        using var files = new TestFiles();
+        var report = Inspect(Fragmented(files, $"offset{offsetSeconds}.mp4", offsetSeconds), ProbeMode.Streams, DecodeMode.Sampled, windows: 5, seconds: 0.2);
+
+        var stream = Assert.Single(report.ExternalTools!.Streams);
+        var unit = 1.0 / double.Parse(stream.TimeBase!.Split('/')[1], System.Globalization.CultureInfo.InvariantCulture);
+        var (first, last) = (stream.StartPts!.Value * unit, stream.DurationTs!.Value * unit);
+        Assert.InRange(first, offsetSeconds, offsetSeconds + 0.1);
+        Assert.InRange(last, offsetSeconds + 2.3, offsetSeconds + 2.5);
+
+        // Every window lies inside the stream and every one of them decoded frames.
+        var decodes = report.ExternalTools.Decodes;
+        Assert.Equal(5, decodes.Count);
+        Assert.All(decodes, d =>
+        {
+            Assert.InRange(d.StartSeconds!.Value, first, last - 0.2 + 0.001);
+            Assert.True(d.ReachedEnd);
+            Assert.True(d.Frames > 0, $"The window at {d.StartSeconds} s decoded no frame.");
+        });
+        Assert.All(report.ExternalTools.Runs.Where(r => r.Purpose == "decode"), r => Assert.Contains("-seek_timestamp", r.Arguments));
+        var entry = Assert.Single(report.Coverage, c => c is { Stage: "decode", Track: 1 });
+        Assert.Equal(("Partial", "sampled", false), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Contains("5 window(s) of 0.2 s, each with decoded output", entry.Detail);
+        // And nothing the tool printed for an empty range turned into a finding.
+        Assert.Empty(External(report));
+        Assert.Equal(InspectionState.Completed, report.Summary.State);
+    }
+
+    [RealFfmpegFact]
+    public void A_window_outside_the_stream_decodes_nothing_and_the_real_tool_says_so_without_a_decoder_warning()
+    {
+        using var files = new TestFiles();
+        var path = Fragmented(files, "offset100.mp4", 100);
+        var request = new DecodeRequest(path, 0, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30)) { DurationSeconds = 0.5 };
+
+        // Timestamp 250 s is after everything in the file (100 s to 102.4 s): the tool finds nothing there and ends normally...
+        var beyond = tools.Decoder.Decode(request with { StartSeconds = 250 }, default);
+        Assert.Equal((true, true, false), (beyond.Run.ExitedZero, beyond.ReachedEnd, beyond.ProducedOutput));
+        Assert.Equal((0L, 0L), (beyond.Errors, beyond.Warnings));
+        Assert.True(beyond.OutputSideLines > 0);
+
+        // ...while a timestamp inside the stream decodes.
+        var inside = tools.Decoder.Decode(request with { StartSeconds = 101 }, default);
+        Assert.Equal((true, true), (inside.ReachedEnd, inside.ProducedOutput));
+        Assert.True(inside.Frames >= 10);
     }
 }

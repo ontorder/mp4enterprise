@@ -76,8 +76,9 @@ public sealed record ProbeStreamDto(int Index, string? Id, string? CodecType, st
 public sealed record DecodeMessageDto(string Kind, string Level, string Component, string Text, string Example, long Count, bool OutputSide);
 
 /// <summary>
-/// What one decode run reported. StartSeconds is null for a run over the whole stream. There is no "passed" value:
-/// a run without messages only shows that this build accepted the data.
+/// What one decode run reported. StartSeconds is null for a run over the whole stream; otherwise it is a timestamp in
+/// the stream's own timeline, which need not start at zero. There is no "passed" value: a run without messages only
+/// shows that this build accepted the data, and a run without frames or output time shows nothing at all.
 /// </summary>
 public sealed record DecodeRunDto(int Track, int StreamIndex, double? StartSeconds, double? DurationSeconds, int Run,
     bool ReachedEnd, long? Frames, long? OutTimeMicroseconds, long Errors, long Warnings, long Concealment,

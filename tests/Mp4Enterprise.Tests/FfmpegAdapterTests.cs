@@ -84,6 +84,22 @@ internal sealed class FakeTools : IDisposable
     }
 }
 
+/// <summary>How the tests ask a backend which build it is: the way an analysis with time to spare does.</summary>
+internal static class ToolIdentifying
+{
+    public static readonly TimeSpan Unhurried = TimeSpan.FromSeconds(30);
+
+    public static ToolAvailability Availability(this IExternalTool tool) => tool.Identify(Unhurried, Unhurried, default);
+
+    /// <summary>Identifies both tools, as the engine does before it runs either.</summary>
+    public static FfmpegTools Identified(this FfmpegTools tools)
+    {
+        tools.Prober?.Availability();
+        tools.Decoder?.Availability();
+        return tools;
+    }
+}
+
 /// <summary>Keeps everything a run delivers. Every stdout line counts as progress unless told otherwise.</summary>
 internal sealed class KeptOutput(bool stdoutIsProgress = true) : IToolOutput, IProbeObserver
 {
@@ -341,6 +357,76 @@ public sealed class ToolProcessTests
         var run = ToolProcess.Run(new ToolLaunch { Executable = notAProgram, Arguments = [] }, new KeptOutput(), default);
         Assert.Equal(ToolEnd.StartFailed, run.End);
     }
+
+    // ---- review round 2 ----
+
+    [Fact]
+    public void A_tool_that_exits_while_a_process_it_started_holds_its_output_did_not_end_cleanly()
+    {
+        using var tools = new FakeTools();
+        var output = new KeptOutput();
+        // The child inherits the pipes and outlives the tool: the tool's output cannot be read to its end.
+        var held = ToolProcess.Run(Launch(tools, """
+            child child.pid
+            out frame=1
+            out progress=end
+            exit 0
+            """) with { Timeout = TimeSpan.FromSeconds(1) }, output, default);
+
+        // Exit code zero or not, a run whose output was not drained is not a run that ended by itself.
+        Assert.Equal((ToolEnd.OutputIncomplete, null, false, false), (held.End, held.ExitCode, held.ExitedZero, held.Crashed));
+        Assert.Contains("still held its output", held.Detail);
+        // It is not waited for beyond what the run had left (and never for long), and what was left behind is terminated.
+        Assert.InRange(held.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(4));
+        Assert.True(Gone(tools.Pid("child.pid")));
+
+        // The same output from a tool that leaves nothing behind.
+        var clean = ToolProcess.Run(Launch(tools, """
+            out frame=1
+            out progress=end
+            exit 0
+            """) with { Timeout = TimeSpan.FromSeconds(10) }, new KeptOutput(), default);
+        Assert.Equal((ToolEnd.Exited, 0, true), (clean.End, clean.ExitCode, clean.ExitedZero));
+        Assert.Null(clean.Detail);
+    }
+
+    [Theory]
+    [InlineData("flood-err 30 a-line", true)]
+    [InlineData("flood-out 30 a-line", false)]
+    public void A_tool_that_writes_more_than_its_limit_and_exits_at_once_is_still_over_the_limit(string flood, bool onStderr)
+    {
+        using var tools = new FakeTools();
+        // The process is gone before anything looks at the counts; the limit is checked again once the pipes are drained.
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var launch = Launch(tools, flood + "\nexit 0") with { MaxStderrBytes = onStderr ? 10 : 1 << 20, MaxStdoutBytes = onStderr ? 1 << 20 : 10 };
+            var run = ToolProcess.Run(launch, new KeptOutput(), default);
+            Assert.Equal((ToolEnd.OutputLimit, null, false), (run.End, run.ExitCode, run.ExitedZero));
+            Assert.True((onStderr ? run.StderrBytes : run.StdoutBytes) > 10);
+        }
+
+        // The same output within the limits is an ordinary run.
+        var within = ToolProcess.Run(Launch(tools, flood + "\nexit 0"), new KeptOutput(), default);
+        Assert.Equal((ToolEnd.Exited, 0, true), (within.End, within.ExitCode, within.ExitedZero));
+    }
+
+    [Fact]
+    public void Lines_a_caller_does_not_want_kept_are_still_delivered_and_counted()
+    {
+        using var tools = new FakeTools();
+        var output = new KeptOutput();
+        var launch = Launch(tools, """
+            err [info] banner
+            err [h264 @ 0x1] [error] one
+            err [info] more banner
+            err two
+            """) with { KeepStderr = line => !line.Contains("[info]", StringComparison.Ordinal) };
+        var run = ToolProcess.Run(launch, output, default);
+
+        Assert.Equal(4, output.Stderr.Count);
+        Assert.Equal((4L, true), (run.StderrLines, run.ExitedZero));
+        Assert.Equal(["[h264 @ 0x1] [error] one", "two"], run.StderrKept);
+    }
 }
 
 /// <summary>S09: which build a configured executable is, established before it is trusted with a file.</summary>
@@ -352,7 +438,7 @@ public sealed class ToolIdentificationTests
         using var tools = new FakeTools();
         using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), new FfmpegToolPath(tools.Ffmpeg));
 
-        var probe = opened.Prober!.Availability;
+        var probe = opened.Prober!.Availability();
         Assert.True(probe.Available);
         var identity = probe.Identity!;
         Assert.Equal(("ffprobe", tools.Ffprobe, new FileInfo(tools.Ffprobe).Length, FakeTools.Sha256Of(tools.Ffprobe)),
@@ -363,8 +449,8 @@ public sealed class ToolIdentificationTests
         Assert.Empty(identity.Capabilities);
 
         var decoder = opened.Decoder!;
-        Assert.Equal("ffmpeg", decoder.Availability.Identity!.Program);
-        Assert.Equal(["decodable-codecs:2"], decoder.Availability.Identity.Capabilities);
+        Assert.Equal("ffmpeg", decoder.Availability().Identity!.Program);
+        Assert.Equal(["decodable-codecs:2"], decoder.Availability().Identity!.Capabilities);
         Assert.Equal([true, true, false, false], new[] { "h264", "aac", "onlyenc", "never-heard-of" }.Select(c => decoder.CanDecode(c)!.Value));
     }
 
@@ -376,10 +462,10 @@ public sealed class ToolIdentificationTests
         using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg));
 
         Assert.Null(opened.Prober);
-        Assert.True(opened.Decoder!.Availability.Available);
-        Assert.Equal(["codec-list-unavailable"], opened.Decoder.Availability.Identity!.Capabilities);
+        Assert.True(opened.Decoder!.Availability().Available);
+        Assert.Equal(["codec-list-unavailable"], opened.Decoder!.Availability().Identity!.Capabilities);
         // Unknown is not "cannot": the engine then attempts the decode instead of assuming it away.
-        Assert.Null(opened.Decoder.CanDecode("h264"));
+        Assert.Null(opened.Decoder!.CanDecode("h264"));
     }
 
     [Fact]
@@ -388,16 +474,16 @@ public sealed class ToolIdentificationTests
         using var tools = new FakeTools();
         var actual = FakeTools.Sha256Of(tools.Ffprobe);
         using (var pinned = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe, actual.ToUpperInvariant()), null))
-            Assert.True(pinned.Prober!.Availability.Available);
+            Assert.True(pinned.Prober!.Availability().Available);
 
         var other = new string('0', 64);
         using var mismatch = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe, other), null);
-        var availability = mismatch.Prober!.Availability;
+        var availability = mismatch.Prober!.Availability();
         Assert.Equal((false, "tool-identity-mismatch", null), (availability.Available, availability.Reason, availability.Identity));
         Assert.Contains(actual, availability.Detail);
         Assert.Contains(other, availability.Detail);
         // The mismatching file was not run to ask for its version.
-        Assert.Throws<InvalidOperationException>(() => mismatch.Prober.Probe(new ProbeRequest(@"C:\x.mp4", false, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), 0), new KeptOutput(), default));
+        Assert.Throws<InvalidOperationException>(() => mismatch.Prober!.Probe(new ProbeRequest(@"C:\x.mp4", false, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), 0), new KeptOutput(), default));
     }
 
     public static TheoryData<string, string, string> NotTheTool() => new()
@@ -418,7 +504,7 @@ public sealed class ToolIdentificationTests
         tools.Script("ffprobe", version: version);
         using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null);
 
-        var availability = opened.Prober!.Availability;
+        var availability = opened.Prober!.Availability();
         Assert.Equal((false, reason, null), (availability.Available, availability.Reason, availability.Identity));
         Assert.Contains(detail, availability.Detail);
     }
@@ -430,7 +516,7 @@ public sealed class ToolIdentificationTests
         string Reason(string path)
         {
             using var opened = FfmpegTools.Open(new FfmpegToolPath(path), null);
-            return opened.Prober!.Availability.Reason!;
+            return opened.Prober!.Availability().Reason!;
         }
 
         Assert.Equal("tool-not-found", Reason(tools.PathFor("absent.exe")));
@@ -450,6 +536,9 @@ public sealed class ToolIdentificationTests
         var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), new FfmpegToolPath(tools.Ffmpeg));
         try
         {
+            // Configuring a tool reads and holds nothing; from its identification on, the file identified is the file run.
+            using (File.Open(tools.Ffprobe, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            opened.Identified();
             foreach (var path in new[] { tools.Ffprobe, tools.Ffmpeg })
             {
                 Assert.ThrowsAny<IOException>(() => File.WriteAllBytes(path, [1, 2, 3]));
@@ -470,8 +559,71 @@ public sealed class ToolIdentificationTests
     public void Cancelling_during_identification_leaves_the_tool_unavailable()
     {
         using var tools = new FakeTools();
-        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null, new CancellationToken(true));
-        Assert.Equal("cancelled", opened.Prober!.Availability.Reason);
+        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null);
+        Assert.Equal("cancelled", opened.Prober!.Identify(ToolIdentifying.Unhurried, ToolIdentifying.Unhurried, new CancellationToken(true)).Reason);
+    }
+
+    // ---- review round 2: identification is bounded by the time the caller gives it ----
+
+    [Fact]
+    public void Configuring_a_tool_reads_and_runs_nothing()
+    {
+        using var tools = new FakeTools();
+        tools.Script("ffprobe", version: "pid ran.pid\n" + FakeTools.Version("ffprobe"));
+        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), new FfmpegToolPath(tools.PathFor("absent.exe")));
+
+        Assert.Equal(("ffprobe", tools.Ffprobe, "ffmpeg"), (opened.Prober!.Role, opened.Prober.Path, opened.Decoder!.Role));
+        Assert.False(File.Exists(tools.PathFor("ran.pid")));
+        // Nothing may be asked of a tool that was not identified.
+        Assert.Throws<InvalidOperationException>(() => opened.Prober.Probe(new ProbeRequest(@"C:\x.mp4", false, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), 0), new KeptOutput(), default));
+        Assert.Throws<InvalidOperationException>(() => opened.Decoder.CanDecode("h264"));
+        Assert.False(File.Exists(tools.PathFor("ran.pid")));
+
+        Assert.True(opened.Prober.Availability().Available);
+        Assert.True(File.Exists(tools.PathFor("ran.pid")));
+        Assert.Equal("tool-not-found", opened.Decoder.Availability().Reason);
+    }
+
+    [Fact]
+    public void A_tool_that_is_slow_to_answer_for_its_version_is_unavailable_within_the_time_it_was_given()
+    {
+        using var tools = new FakeTools();
+        tools.Script("ffprobe", version: "sleep 2000\n" + FakeTools.Version("ffprobe"));
+        var second = TimeSpan.FromSeconds(1);
+
+        using var hurried = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null);
+        var watch = Stopwatch.StartNew();
+        var availability = hurried.Prober!.Identify(second, second, default);
+        watch.Stop();
+        Assert.Equal((false, "tool-timeout", null), (availability.Available, availability.Reason, availability.Identity));
+        Assert.Contains("'ffprobe.exe -version' did not answer within the 1 s allowed for identifying the tool.", availability.Detail);
+        Assert.InRange(watch.Elapsed, TimeSpan.FromMilliseconds(900), TimeSpan.FromSeconds(5));
+        // The first answer is final: asking again with more time does not run the tool again, and it stays unusable.
+        watch.Restart();
+        Assert.Same(availability, hurried.Prober.Identify(ToolIdentifying.Unhurried, ToolIdentifying.Unhurried, default));
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(500));
+        Assert.Throws<InvalidOperationException>(() => hurried.Prober.Probe(new ProbeRequest(@"C:\x.mp4", false, second, second, 0), new KeptOutput(), default));
+
+        // The same executable, given the time it needs.
+        using var patient = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null);
+        Assert.True(patient.Prober!.Availability().Available);
+    }
+
+    [Fact]
+    public void A_codec_list_that_does_not_arrive_in_time_leaves_decodability_unknown_and_does_not_extend_the_time()
+    {
+        using var tools = new FakeTools();
+        tools.Script("ffmpeg", codecs: "sleep 4000\n" + FakeTools.Codecs);
+        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg));
+
+        var watch = Stopwatch.StartNew();
+        var availability = opened.Decoder!.Identify(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), default);
+        watch.Stop();
+        // The version identified the build in time; the list that was too slow is simply not known.
+        Assert.True(availability.Available);
+        Assert.Equal(["codec-list-unavailable"], availability.Identity!.Capabilities);
+        Assert.Null(opened.Decoder.CanDecode("h264"));
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(3900));
     }
 }
 
@@ -563,8 +715,12 @@ public sealed class FfmpegBackendTests
 
         var window = FfmpegDecodeBackend.Arguments(new DecodeRequest(Media, 0, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30)) { StartSeconds = 1.4232199546, DurationSeconds = 2 });
         var input = window.ToList().IndexOf("-i");
-        // The window is an input option, so the tool seeks instead of decoding everything before it.
-        Assert.Equal(["-ss", "1.42322", "-t", "2"], window.Skip(input - 4).Take(4));
+        // The window is an input option, so the tool seeks instead of decoding everything before it; and the start is
+        // a timestamp of the stream, so the tool is told not to add the file's own start time to it.
+        Assert.Equal(["-seek_timestamp", "1", "-ss", "1.42322", "-t", "2"], window.Skip(input - 6).Take(6));
+        Assert.DoesNotContain("-seek_timestamp", whole);
+        var late = FfmpegDecodeBackend.Arguments(new DecodeRequest(Media, 0, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30)) { StartSeconds = 100.4, DurationSeconds = 0.5 });
+        Assert.Equal(["-seek_timestamp", "1", "-ss", "100.4", "-t", "0.5"], late.SkipWhile(a => a != "-seek_timestamp").Take(6));
         Assert.Equal(["-f", "null", "-"], window.TakeLast(3));
         // No output file, no overwrite switch, no hardware acceleration, no filter.
         foreach (var arguments in new[] { whole, window })
@@ -580,7 +736,7 @@ public sealed class FfmpegBackendTests
         var parser = new ProbeOutputParser(kept, 0);
         Feed(parser, StreamListing);
 
-        Assert.Equal((3L, 0L), (parser.Records, parser.IgnoredLines));
+        Assert.Equal((3L, 0L, false), (parser.Records, parser.IgnoredLines, parser.InsideRecord));
         Assert.Equal(2, kept.Streams.Count);
         var video = kept.Streams[0];
         Assert.Equal((0, "0x1", "video", "h264", "High", 320, 240, "yuv420p"), (video.Index, video.Id, video.CodecType, video.CodecName, video.Profile, video.Width, video.Height, video.PixelFormat));
@@ -668,6 +824,8 @@ public sealed class FfmpegBackendTests
         Assert.Empty(kept.Streams);
         Assert.Empty(kept.Packets);
         Assert.Equal((0L, 7L), (parser.Records, parser.IgnoredLines));
+        // And the output stopped inside a record, which is said, not passed over.
+        Assert.True(parser.InsideRecord);
     }
 
     [Fact]
@@ -686,7 +844,7 @@ public sealed class FfmpegBackendTests
             outfile packets.txt
             hang
             """);
-        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null);
+        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null).Identified();
 
         var streams = new KeptOutput();
         var listing = opened.Prober!.Probe(new ProbeRequest(Media, false, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30), 0), streams, default);
@@ -712,7 +870,7 @@ public sealed class FfmpegBackendTests
             err file:C:\media\x.mp4: Invalid data found when processing input
             exit 1
             """);
-        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null);
+        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null).Identified();
         var kept = new KeptOutput();
         var outcome = opened.Prober!.Probe(new ProbeRequest(Media, false, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30), 0), kept, default);
 
@@ -732,6 +890,10 @@ public sealed class FfmpegBackendTests
         { "[null @ 000004] [error] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 3 >= 3", "error", "null", "Application provided invalid, non monotonically increasing dts to muxer in stream #: # >= #", true, false },
         { "[vost#0:0/wrapped_avframe @ 000005] [warning] More than 1000 frames duplicated", "warning", "vost#0:0/wrapped_avframe", "More than # frames duplicated", true, false },
         { "[out#0/null @ 000006] [info] video:25KiB audio:0KiB", "info", "out#0/null", "video:#KiB audio:#KiB", true, false },
+        // What the tool says when a range held nothing to decode comes from the stages after the decoder.
+        { "[vf#0:0 @ 000008] [warning] No filtered frames for output stream, trying to initialize anyway.", "warning", "vf#0:0", "No filtered frames for output stream, trying to initialize anyway.", true, false },
+        { "[af#0:0 @ 000009] [warning] No filtered frames for output stream, trying to initialize anyway.", "warning", "af#0:0", "No filtered frames for output stream, trying to initialize anyway.", true, false },
+        { "[out#0/null @ 00000a] [warning] Output file is empty, nothing was encoded(check -ss / -t / -frames parameters if used)", "warning", "out#0/null", "Output file is empty, nothing was encoded(check -ss / -t / -frames parameters if used)", true, false },
         { "[fatal] Error opening input files: Invalid data found when processing input", "fatal", "ffmpeg", "Error opening input files: Invalid data found when processing input", false, false },
         { "[mov,mp4,m4a,3gp,3g2,mj2 @ 000007] [error] stream 0, offset 0x1a2b: partial file", "error", "mov,mp4,m4a,3gp,3g2,mj2", "stream #, offset #: partial file", false, false },
         { "a line without any bracket", "", "ffmpeg", "a line without any bracket", false, false },
@@ -771,7 +933,7 @@ public sealed class FfmpegBackendTests
             out out_time_us=1900000
             out progress=end
             """);
-        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg));
+        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg)).Identified();
         var request = new DecodeRequest(Media, 0, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         var outcome = opened.Decoder!.Decode(request, default);
 
@@ -791,7 +953,7 @@ public sealed class FfmpegBackendTests
     public void A_decode_that_only_repeats_its_progress_is_stopped_as_stalled_and_one_that_advances_is_not()
     {
         using var tools = new FakeTools();
-        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg));
+        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg)).Identified();
         var request = new DecodeRequest(Media, 0, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(2));
 
         // Alive and talking, but the frame count and the output time never move.
@@ -829,7 +991,7 @@ public sealed class FfmpegBackendTests
     public void A_decode_that_crashes_or_is_cancelled_says_so()
     {
         using var tools = new FakeTools();
-        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg));
+        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg)).Identified();
         var request = new DecodeRequest(Media, 0, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
 
         tools.Script("ffmpeg", """
@@ -844,5 +1006,86 @@ public sealed class FfmpegBackendTests
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         var cancelled = opened.Decoder.Decode(request, cancel.Token);
         Assert.Equal((ToolEnd.Cancelled, false, null), (cancelled.Run.End, cancelled.ReachedEnd, cancelled.Frames));
+    }
+
+    // ---- review round 2 ----
+
+    [Theory]
+    [InlineData("out not-ffprobe-output", 1L, false)]
+    [InlineData("out [PACKET]\nout stream_index=0\nout size=500\nout pos=100", 0L, true)]
+    public void A_probe_whose_output_is_not_understood_or_stops_inside_a_record_says_so_whatever_its_exit_code(string packets, long ignored, bool inside)
+    {
+        using var tools = new FakeTools();
+        tools.Script("ffprobe", packets: packets);
+        using var opened = FfmpegTools.Open(new FfmpegToolPath(tools.Ffprobe), null).Identified();
+        var request = new ProbeRequest(Media, true, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30), 1000);
+
+        var kept = new KeptOutput();
+        var outcome = opened.Prober!.Probe(request, kept, default);
+        Assert.Equal((true, 0L, ignored, inside), (outcome.Run.ExitedZero, outcome.Records, outcome.IgnoredLines, outcome.EndedInsideRecord));
+        Assert.Empty(kept.Packets);
+
+        // The record once it is closed.
+        tools.Script("ffprobe", packets: "out [PACKET]\nout stream_index=0\nout size=500\nout pos=100\nout [/PACKET]");
+        var whole = new KeptOutput();
+        var complete = opened.Prober.Probe(request, whole, default);
+        Assert.Equal((true, 1L, 0L, false), (complete.Run.ExitedZero, complete.Records, complete.IgnoredLines, complete.EndedInsideRecord));
+        Assert.Equal(new ProbePacket(0, null, null, null, 500, 100, false, false, false), Assert.Single(whole.Packets));
+    }
+
+    [Fact]
+    public void A_decode_of_a_range_that_holds_nothing_reports_no_output_and_no_decoder_warning()
+    {
+        using var tools = new FakeTools();
+        // What FFmpeg 9 prints for a window in which it finds nothing to decode.
+        tools.Write("log.txt", """
+            [vf#0:0 @ 000001] [warning] No filtered frames for output stream, trying to initialize anyway.
+            [out#0/null @ 000002] [warning] Output file is empty, nothing was encoded(check -ss / -t / -frames parameters if used)
+            [out#0/null @ 000002] [info] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+            [info] frame=    0 fps=0.0 q=0.0 Lsize=N/A time=N/A bitrate=N/A speed=N/A
+
+            """);
+        tools.Script("ffmpeg", """
+            errfile log.txt
+            out frame=0
+            out out_time_us=N/A
+            out progress=end
+            """);
+        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg)).Identified();
+        var empty = opened.Decoder!.Decode(new DecodeRequest(Media, 0, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30)) { StartSeconds = 50.2, DurationSeconds = 2 }, default);
+
+        Assert.Equal((true, true, 0L, null, false), (empty.Run.ExitedZero, empty.ReachedEnd, empty.Frames, empty.OutTimeMicroseconds, empty.ProducedOutput));
+        // The warnings are those of the stages after the decoder; they are counted apart and never as decoder warnings.
+        Assert.Equal((0L, 0L, 0L, 2L), (empty.Errors, empty.Warnings, empty.Concealment, empty.OutputSideLines));
+
+        tools.Script("ffmpeg", """
+            out frame=50
+            out out_time_us=2000000
+            out progress=end
+            """);
+        var decoded = opened.Decoder.Decode(new DecodeRequest(Media, 0, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30)) { StartSeconds = 0, DurationSeconds = 2 }, default);
+        Assert.Equal((true, 50L, true), (decoded.ReachedEnd, decoded.Frames, decoded.ProducedOutput));
+    }
+
+    [Fact]
+    public void The_lines_kept_with_a_decode_run_are_what_the_tool_complained_about_not_its_banner()
+    {
+        using var tools = new FakeTools();
+        var log = new StringBuilder();
+        for (var i = 0; i < 60; i++) log.Append($"[info]     title           : text {i} stored in the file\n");
+        log.Append("[h264 @ 000001] [error] the one complaint\n");
+        log.Append("[aac @ 000002] [warning] and a warning\n");
+        tools.Write("log.txt", log.ToString());
+        tools.Script("ffmpeg", """
+            errfile log.txt
+            out frame=5
+            out progress=end
+            """);
+        using var opened = FfmpegTools.Open(null, new FfmpegToolPath(tools.Ffmpeg)).Identified();
+        var outcome = opened.Decoder!.Decode(new DecodeRequest(Media, 0, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30)), default);
+
+        Assert.Equal(62, outcome.Run.StderrLines);
+        Assert.Equal(["[h264 @ 000001] [error] the one complaint", "[aac @ 000002] [warning] and a warning"], outcome.Run.StderrKept);
+        Assert.Equal((1L, 1L, 60L), (outcome.Errors, outcome.Warnings, outcome.OtherLines));
     }
 }
