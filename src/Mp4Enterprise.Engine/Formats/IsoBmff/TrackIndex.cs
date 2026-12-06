@@ -43,6 +43,7 @@ internal sealed class TrackIndex : ITrackIndex
     public long DeclaredCount { get; private set; }
     public uint TimeScale { get; }
     public int ChunkCount { get; private set; }
+    public bool HasUndeclaredSync { get; private set; }
 
     /// <summary>Appends the next sample; false means the state budget refused another block and the caller must stop and report partial coverage.</summary>
     public bool TryAppend(long offset, uint size, long decodeTime, int compositionOffset, uint duration, bool sync, int chunk, ushort descriptionIndex)
@@ -79,16 +80,33 @@ internal sealed class TrackIndex : ITrackIndex
         if (samples > 0) DeclaredCount = samples > long.MaxValue - DeclaredCount ? long.MaxValue : DeclaredCount + samples;
     }
 
+    /// <summary>
+    /// Makes room for the next chunk entry, so that the <see cref="AddChunk"/> that follows cannot fail. Call it before appending
+    /// the samples of a chunk or run: a sample must never name a chunk that has no entry (the entry says where its values come
+    /// from). False means the state budget refused the room; append no sample for that chunk and report partial coverage.
+    /// </summary>
+    public bool TryReserveChunk()
+    {
+        if (chunks.Count > ChunkCount >> ChunkBlockShift) return true;
+        if (budget is not null && !budget.TryReserveState(ChunkBlockBytes)) return false;
+        chunks.Add(new ChunkInfo[ChunkBlockSize]);
+        return true;
+    }
+
+    /// <summary>What the file does not declare about a sample's run; nothing for a sample whose chunk has no entry.</summary>
+    public RunAssumptions AssumptionsOf(int sample)
+    {
+        var chunk = ChunkOf(sample);
+        return chunk >= 0 && chunk < ChunkCount ? Chunk(chunk).Assumed : RunAssumptions.None;
+    }
+
     /// <param name="runBox">Box index of the trun a fragment run comes from; -1 for a chunk of the moov tables.</param>
     /// <param name="assumed">Values of a fragment run that were filled in rather than declared.</param>
     public bool AddChunk(long offset, int firstSample, int sampleCount, ushort descriptionIndex, int runBox = -1, RunAssumptions assumed = RunAssumptions.None)
     {
-        if ((ChunkCount & ChunkBlockMask) == 0)
-        {
-            if (budget is not null && !budget.TryReserveState(ChunkBlockBytes)) return false;
-            chunks.Add(new ChunkInfo[ChunkBlockSize]);
-        }
+        if (!TryReserveChunk()) return false;
         chunks[ChunkCount >> ChunkBlockShift][ChunkCount & ChunkBlockMask] = new ChunkInfo(offset, firstSample, sampleCount, descriptionIndex, runBox, assumed);
+        if ((assumed & RunAssumptions.Flags) != 0 && (sampleCount > 1 || (assumed & RunAssumptions.FirstFlagsDeclared) == 0)) HasUndeclaredSync = true;
         ChunkCount++;
         return true;
     }
@@ -101,7 +119,7 @@ internal sealed class TrackIndex : ITrackIndex
     public bool IsSync(int sample) => (flags[sample >> BlockShift][sample & BlockMask] & 1) != 0;
     public bool IsSyncDeclared(int sample)
     {
-        // The chunk entry of a sample is added after its samples; until then (or for a chunkless test index) nothing was assumed.
+        // The chunk entry of a sample is added after its samples; until then (or for a chunkless test index) nothing is undeclared.
         var chunk = ChunkOf(sample);
         return chunk < 0 || chunk >= ChunkCount || !Chunk(chunk).SyncAssumed(sample);
     }

@@ -229,6 +229,14 @@ internal sealed class SampleIndexBuilder
             var firstInChunk = index.Count;
             var placedInChunk = 0;
 
+            // The chunk's entry is secured before its samples: a sample never names a chunk that could not be recorded.
+            if (!index.TryReserveChunk())
+            {
+                Stop("state-budget", "There was not enough analysis memory to index every chunk.");
+                chunksDone = false;
+                break;
+            }
+
             if (sizesExhausted) excessCapacity += current.SamplesPerChunk;
             else
             {

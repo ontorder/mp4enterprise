@@ -276,12 +276,17 @@ internal sealed class RowFormatter
         return total;
     }
 
+    /// <summary>Sync samples of a run, or null when it is too long to count or holds a sample whose sync state the file does not declare.</summary>
     internal static int? CountSync(ITrackIndex index, int first, int end)
     {
         if (end - first > SummedSampleLimit) return null;
+        var undeclared = index.HasUndeclaredSync;
         var count = 0;
         for (var i = first; i < end; i++)
+        {
             if (index.IsSync(i)) count++;
+            else if (undeclared && !index.IsSyncDeclared(i)) return null;
+        }
         return count;
     }
 

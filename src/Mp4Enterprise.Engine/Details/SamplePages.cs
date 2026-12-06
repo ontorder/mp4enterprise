@@ -73,7 +73,10 @@ internal static class SamplePage
 
         RecordCovering(snapshot, ordinal, i, recorder);
         recorder.Section("Data");
-        if (context.CanRead) HexPreview.Record(context, recorder, offset, size, PreviewBytes);
+        var entryChunk = index.ChunkOf(i);
+        if (entryChunk >= 0 && entryChunk < index.ChunkCount && (index.Chunk(entryChunk).Assumed & RunAssumptions.Description) != 0)
+            recorder.Note("No sample entry is declared for this sample, so the data reference that says which file holds its bytes is unknown. The bytes at this offset of this file are not shown as the sample's.");
+        else if (context.CanRead) HexPreview.Record(context, recorder, offset, size, PreviewBytes);
         else recorder.Note(context.ReadProblem);
 
         var related = DetailsFindings.Collect(snapshot, finding =>
@@ -113,20 +116,21 @@ internal static class SamplePage
         recorder.Field("sample.duration", "Duration", scale == 0 ? Fmt.Dec(index.Duration(i)) + " ticks" : Fmt.Num(index.Duration(i) * 1000.0 / scale, "0.###") + " ms",
             $"{Fmt.Dec(index.Duration(i))} ticks ({(fragment ? "from the trun, or the tfhd or trex default" : "the stts delta")})");
         recorder.Field("sample.size", "Size", Fmt.Dec(size), Fmt.Size(size) + (size == 0 ? "; a sample without bytes cannot be decoded" : ""));
-        recorder.Field("sample.offset", "File offset", Fmt.Dec(offset), Fmt.Hex((ulong)Math.Max(0, offset)) + ", " + SamplePlacement.Describe(context, offset, size));
+        var descriptionAssumed = run is { } described && (described.Assumed & RunAssumptions.Description) != 0;
+        recorder.Field("sample.offset", "File offset", Fmt.Dec(offset), Fmt.Hex((ulong)Math.Max(0, offset)) + ", "
+            + (descriptionAssumed ? "not checked against this file: without a declared sample entry the data reference is unknown" : SamplePlacement.Describe(context, offset, size)));
 
         if (run is { } info)
             recorder.Field("sample.chunk", info.IsFragmentRun ? "Track run" : "Chunk", Fmt.Dec(chunk + 1L),
                 $"sample {Fmt.Dec(i - info.FirstSample + 1L)} of the {Fmt.Dec(info.SampleCount)} in this {(info.IsFragmentRun ? "track run of a movie fragment" : "chunk")}");
-        var descriptionAssumed = run is { } described && (described.Assumed & RunAssumptions.Description) != 0;
-        recorder.Field("sample.description", "Sample entry", SamplePlacement.EntryText(track, index.DescriptionIndex(i)) + (descriptionAssumed ? " (assumed)" : ""),
+        recorder.Field("sample.description", "Sample entry", descriptionAssumed ? "not declared" : SamplePlacement.EntryText(track, index.DescriptionIndex(i)),
             descriptionAssumed
-                ? "neither tfhd nor trex gives a sample_description_index, so the first entry was assumed; the file does not say which entry applies"
+                ? "neither tfhd nor trex gives a sample_description_index, so the file does not say which sample entry applies; none is assumed and the bytes of the sample are not examined"
                 : "the entry of the sample description box that says how this sample is encoded");
         var onlySync = stats is not null && stats.SyncSamples == stats.Samples;
         if (!index.IsSyncDeclared(i))
             recorder.Field("sample.sync", "Sync sample", "not declared",
-                "no sample flags apply to this sample (none in trun, tfhd or trex): it is listed as a sync sample only because nothing says otherwise, and no sync check judges it");
+                "no sample flags apply to this sample (none in trun, tfhd or trex), so whether decoding can start here is unknown; no sync check judges it and no group of pictures is derived from it");
         else
             recorder.Field("sample.sync", "Sync sample", index.IsSync(i) ? "yes" : "no", index.IsSync(i)
                 ? onlySync ? "every sample of the track is a sync sample" : "decoding can start at this sample"
@@ -196,14 +200,16 @@ internal static class ChunkPage
 
         long? size = first >= 0 && first <= end ? RowFormatter.SumBytes(index, first, (int)end) : null;
         recorder.Field("chunk.offset", "File offset", Fmt.Dec(chunk.Offset),
-            Fmt.Hex((ulong)Math.Max(0, chunk.Offset)) + ", " + SamplePlacement.Describe(context, chunk.Offset, size ?? 1));
+            Fmt.Hex((ulong)Math.Max(0, chunk.Offset)) + ", " + ((chunk.Assumed & RunAssumptions.Description) != 0
+                ? "not checked against this file: without a declared sample entry the data reference is unknown"
+                : SamplePlacement.Describe(context, chunk.Offset, size ?? 1)));
         recorder.Field("chunk.first_sample", "First sample", Fmt.Dec(first + 1L), $"the number of the first sample stored in the {noun}");
         recorder.Field("chunk.samples", "Samples", Fmt.Dec(chunk.SampleCount), fragment
             ? $"from the trun box at offset {Fmt.Dec(snapshot.Scan.Tree[chunk.RunBox].Offset)}, with the defaults of its tfhd and trex"
             : "from the sample-to-chunk table (stsc)");
-        recorder.Field("chunk.description", "Sample entry", SamplePlacement.EntryText(track, chunk.DescriptionIndex) + ((chunk.Assumed & RunAssumptions.Description) != 0 ? " (assumed)" : ""),
+        recorder.Field("chunk.description", "Sample entry", (chunk.Assumed & RunAssumptions.Description) != 0 ? "not declared" : SamplePlacement.EntryText(track, chunk.DescriptionIndex),
             (chunk.Assumed & RunAssumptions.Description) != 0
-                ? "neither tfhd nor trex gives a sample_description_index, so the first entry was assumed"
+                ? "neither tfhd nor trex gives a sample_description_index, so no sample entry is known to apply; none is assumed"
                 : $"the sample entry every sample of the {noun} uses");
         if ((chunk.Assumed & RunAssumptions.Flags) != 0)
             recorder.Field("chunk.flags", "Sample flags", "not declared", (chunk.Assumed & RunAssumptions.FirstFlagsDeclared) != 0

@@ -54,6 +54,7 @@ internal static class SampleTableValidator
         var count = index.Count;
         var checkedSamples = 0;
         var externalSamples = 0L;
+        var unknownEntrySamples = 0L;
         var cut = false;
         var previousFits = false;
 
@@ -80,6 +81,12 @@ internal static class SampleTableValidator
             if (description < external.Length && external[description])
             {
                 externalSamples++;
+                continue;
+            }
+            // Without a declared sample entry the data reference is unknown: the bytes may not be in this file at all.
+            if (description == 0 && (index.AssumptionsOf(i) & RunAssumptions.Description) != 0)
+            {
+                unknownEntrySamples++;
                 continue;
             }
 
@@ -115,6 +122,8 @@ internal static class SampleTableValidator
             return Partial(ordinal, budget.ExhaustedReason ?? "time-budget", $"Checked the positions of {Fmt.Dec(checkedSamples)} of {Fmt.Dec(count)} samples before the analysis budget ran out.");
         if (indexed.State == CoverageState.Partial)
             return Partial(ordinal, indexed.Reason, $"Checked the {Fmt.Dec(count)} samples that were indexed. {indexed.Detail}");
+        if (unknownEntrySamples > 0)
+            return Partial(ordinal, "sample-entry-unknown", $"{Fmt.Dec(unknownEntrySamples)} samples have no declared sample entry, so the data reference that says where their bytes are is unknown; their positions were not checked.");
         if (externalSamples > 0)
             return Partial(ordinal, "external-data", $"{Fmt.Dec(externalSamples)} samples refer to data outside this file, whose position cannot be checked here.");
         return CoverageEntry.Complete(ValidateStage.Name, ordinal, Scope);
@@ -160,20 +169,31 @@ internal static class SampleTableValidator
                     $"The sync sample table (stss) of the {track.Name} has no entries although the track has {Fmt.Dec(index.Count)} samples.");
             return;
         }
-        if (index.IsSync(0)) return;
+        // A fragment sample without sample flags has no sync state: stored as not sync, but nothing says it is not one.
+        if (index.IsSync(0) || !index.IsSyncDeclared(0)) return;
         if (TrackBoxes.HasRandomAccessGroups(context.Tree, context.Reader, track)) return;
 
         var firstSync = -1;
+        var undeclared = -1;
         for (var i = 1; i < index.Count; i++)
         {
             if ((i & PollMask) == 0 && context.Budget.ShouldStop()) return;
-            if (!index.IsSync(i)) continue;
-            firstSync = i;
-            break;
+            if (index.IsSync(i))
+            {
+                firstSync = i;
+                break;
+            }
+            if (!index.IsSyncDeclared(i))
+            {
+                undeclared = i;
+                break;
+            }
         }
-        var follow = firstSync < 0
-            ? "no sample of the track is a sync sample"
-            : $"the first sync sample is sample {Fmt.Dec(firstSync + 1)} (at {Fmt.Clock(index.Dts(firstSync), track.TimeScale)})";
+        var follow = firstSync >= 0
+            ? $"the first sync sample is sample {Fmt.Dec(firstSync + 1)} (at {Fmt.Clock(index.Dts(firstSync), track.TimeScale)})"
+            : undeclared >= 0
+                ? $"no sample before sample {Fmt.Dec(undeclared + 1)} is one, and from there on the sync state is not declared"
+                : "no sample of the track is a sync sample";
         sink.Report(TableRules.FirstSampleNotSync, EntityKey.Sample(track.Ordinal, 1),
             $"The first sample of the {track.Name} is not a sync sample; {follow}. Playback cannot start at the beginning.",
             index.Offset(0));

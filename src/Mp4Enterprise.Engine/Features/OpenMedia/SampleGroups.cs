@@ -117,12 +117,14 @@ internal sealed class SampleGroups
     /// <summary>
     /// Runs that each begin at a sync sample, numbered from 1. Samples before the first sync sample form a leading run of their
     /// own, labelled 0, so no sample is left out. A track in which every sample is a sync sample (audio, intra-only video) has no
-    /// structure to show and is <see cref="IsFlat"/>.
+    /// structure to show and is <see cref="IsFlat"/>. So is a track with fragment samples whose sync state the file does not
+    /// declare (<see cref="SyncUndeclared"/>): where its groups begin cannot be told, and none is made up.
     /// </summary>
     public static SampleGroups ByGop(ITrackIndex index)
     {
         var count = index.Count;
         if (count == 0) return Empty;
+        if (index.HasUndeclaredSync) return new SampleGroups([], [], count) { IsFlat = true, SyncUndeclared = true };
         var firsts = new List<int>();
         var syncs = 0;
         for (var i = 0; i < count; i++)
@@ -142,6 +144,9 @@ internal sealed class SampleGroups
     /// <summary>True when the track does not start at a sync sample, so its first run (label 0) is not a group of pictures.</summary>
     public bool HasLeadingRun { get; private init; }
 
-    /// <summary>True when there is nothing to group: every sample would be a run of its own.</summary>
+    /// <summary>True when there is nothing to group: every sample would be a run of its own, or the groups cannot be told.</summary>
     public bool IsFlat { get; private init; }
+
+    /// <summary>True when the track is flat because some samples have no declared sync state, not because every sample is a sync sample.</summary>
+    public bool SyncUndeclared { get; private init; }
 }

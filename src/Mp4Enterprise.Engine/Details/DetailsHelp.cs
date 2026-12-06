@@ -121,7 +121,7 @@ internal static class DetailsHelp
         tool.Add("chunk.first_sample", "The number of the first sample stored in the chunk.");
         tool.Add("chunk.samples", "How many samples the chunk holds, from the sample-to-chunk table (stsc).");
         tool.Add("chunk.description", "The sample entry that every sample of the chunk uses.");
-        tool.Add("chunk.flags", "Whether the samples of a track run have sample flags (sync state, dependencies) from trun, tfhd or trex. Not declared means the index could only assume them.");
+        tool.Add("chunk.flags", "Whether the samples of a track run have sample flags (sync state, dependencies) from trun, tfhd or trex. Not declared means none of them gives any, so the sync state is unknown.");
         tool.Add("chunk.size", "The sum of the sizes of the samples of the chunk.");
         tool.Add("chunk.end", "The first byte after the chunk, if its samples are stored without gaps between them.");
     }

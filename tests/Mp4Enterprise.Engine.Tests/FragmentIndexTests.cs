@@ -56,10 +56,15 @@ public sealed class FragmentIndexTests
     }
 
     /// <summary>An init segment (ftyp + moov with mvex/trex, empty tables) of video tracks with ids 1..n at timescale 12800.</summary>
-    private static byte[] Init(int tracks = 1, string? brand = null, long? mehd = null)
+    private static byte[] Init(int tracks = 1, string? brand = null, long? mehd = null, bool emptyStss = false)
     {
         var spec = new Mp4Spec { Fragments = new Mp4FragmentSpec { MehdDuration = mehd }, Brand = brand };
-        for (var t = 0; t < tracks; t++) spec.Tracks.Add(Mp4TrackSpec.Video(4));
+        for (var t = 0; t < tracks; t++)
+        {
+            var track = Mp4TrackSpec.Video(4);
+            if (emptyStss) track.StssMode = Mp4TableMode.Force;
+            spec.Tracks.Add(track);
+        }
         return Mp4Builder.BuildInit(spec).Bytes;
     }
 
@@ -383,21 +388,25 @@ public sealed class FragmentIndexTests
     }
 
     [Fact]
-    public void A_size_with_no_source_leaves_the_run_unplaced_and_a_missing_duration_becomes_zero()
+    public void A_size_or_duration_with_no_source_leaves_the_run_unindexed_and_later_samples_wait_for_a_tfdt()
     {
         var init = Renamed(Init(), "trex", "free");
+        var declared = new Traf { Description = 1, DefaultFlags = SyncFlags };
         var analyzed = TestPipeline.Run(File(init,
-            [new Traf { Runs = [new Run { SizesPresent = false }] }],
-            [new Traf { Runs = [new Run { Durations = null }] }]));
+            [declared with { Runs = [new Run { SizesPresent = false }] }],
+            [declared with { Runs = [new Run { Durations = null }] }],
+            [declared],
+            [declared with { Tfdt = 4096 }]));
         var result = analyzed.Index.Tracks[0];
         var missing = analyzed.Index.Findings.Items.Where(f => f.RuleId == FragmentRules.MissingDefault.Id).ToList();
 
-        Assert.Equal([Severity.Error, Severity.Warning], missing.Select(f => f.Severity));
-        Assert.Equal(2, result.Index.Count);
-        Assert.Equal(0u, result.Index.Duration(0));
+        // No size: not located. No duration: not timed, and the fragment after it has no tfdt to restore the decode time.
+        Assert.Equal([Severity.Error, Severity.Error], missing.Select(f => f.Severity));
+        Assert.Equal([4096L, 4608], Enumerable.Range(0, result.Index.Count).Select(result.Index.Dts));
+        Assert.All(Enumerable.Range(0, result.Index.Count), i => Assert.Equal(512u, result.Index.Duration(i)));
         Assert.Equal(CoverageState.Partial, result.Coverage.State);
         Assert.Equal("samples-unplaced", result.Coverage.Reason);
-        Assert.Equal(4, result.Index.DeclaredCount);
+        Assert.Equal(8, result.Index.DeclaredCount);
     }
 
     [Fact]
@@ -745,20 +754,118 @@ public sealed class FragmentIndexTests
     }
 
     [Fact]
-    public void Missing_flag_and_description_defaults_are_marked_as_assumed_and_not_judged_as_sync_markings()
+    public void Undeclared_sample_flags_and_sample_entries_are_stored_as_unknown_and_drive_no_grouping_or_codec_analysis()
     {
         var init = Renamed(Init(), "trex", "free");
-        var analyzed = TestPipeline.Run(File(init,
+        var bytes = File(init,
             [new Traf { Runs = [new Run()] }],
             [new Traf { Runs = [new Run { FirstFlags = NonSyncFlags }] }],
-            [new Traf { Description = 1, DefaultFlags = SyncFlags, Runs = [new Run()] }]));
+            [new Traf { Description = 1, DefaultFlags = SyncFlags, Runs = [new Run()] }]);
+        var analyzed = TestPipeline.Run(bytes);
         var index = Track(analyzed);
 
         Assert.Equal(RunAssumptions.Flags | RunAssumptions.Description, index.Chunk(0).Assumed);
         Assert.Equal(RunAssumptions.Flags | RunAssumptions.FirstFlagsDeclared | RunAssumptions.Description, index.Chunk(1).Assumed);
         Assert.Equal(RunAssumptions.None, index.Chunk(2).Assumed);
         Assert.Equal([false, false, true, false, true, true], Enumerable.Range(0, 6).Select(index.IsSyncDeclared));
-        Assert.True(index.IsSync(0));
+        // Nothing is filled in: an undeclared sync state is not "sync", an undeclared sample entry is no entry.
+        Assert.Equal([false, false, false, false, true, true], Enumerable.Range(0, 6).Select(index.IsSync));
+        Assert.Equal(new ushort[] { 0, 0, 0, 0, 1, 1 }, Enumerable.Range(0, 6).Select(index.DescriptionIndex));
+        Assert.True(index.HasUndeclaredSync);
+        Assert.All(analyzed.Index.Findings.Items.Where(f => f.RuleId == FragmentRules.MissingDefault.Id), f => Assert.Equal(Severity.Warning, f.Severity));
+        Assert.Contains(FragmentRules.MissingDefault.Id, IndexRules(analyzed));
+        Assert.DoesNotContain(FragmentRules.DescriptionIndex.Id, IndexRules(analyzed));
+
+        var snapshot = Open(bytes);
+        var stats = snapshot.StatisticsOf(1)!;
+        Assert.True(stats.Gops.IsFlat && stats.Gops.SyncUndeclared);
+        Assert.Null(stats.Gop);
+        Assert.Equal((2, 3), (stats.SyncSamples, stats.SyncUndeclaredSamples));
+        // The four samples without a declared sample entry are not examined by the codec analyzer.
+        Assert.Contains(snapshot.Bitstreams[0].Coverage, c => c.State == CoverageState.Partial && c.Reason == "unsupported-entry");
+        Assert.True(snapshot.AnalysisOf(1)!.SamplesAnalyzed <= 2);
+    }
+
+    [Fact]
+    public void An_undeclared_sync_state_is_not_reported_as_a_first_sample_that_is_not_sync()
+    {
+        // An empty stss in the initialization track makes the sync checks run; the fragment samples have no flags at all.
+        var init = Renamed(Init(emptyStss: true), "trex", "free");
+        Assert.Contains(Mp4BoxWalker.Walk(init), b => b.Type == "stss");
+        var undeclared = TestPipeline.Run(File(init, [new Traf { Description = 1 }]));
+        var declared = TestPipeline.Run(File(init, [new Traf { Description = 1, DefaultFlags = NonSyncFlags }]));
+        var later = TestPipeline.Run(File(init,
+            [new Traf { Description = 1, DefaultFlags = NonSyncFlags }],
+            [new Traf { Description = 1 }]));
+
+        Assert.False(Track(undeclared).IsSyncDeclared(0));
+        Assert.DoesNotContain("table.first-sample-not-sync", undeclared.ValidationRules);
+        Assert.Contains("table.first-sample-not-sync", declared.ValidationRules);
+        var finding = Assert.Single(later.Validation.Findings.Items, f => f.RuleId == "table.first-sample-not-sync");
+        Assert.Contains("from there on the sync state is not declared", finding.Message);
+        Assert.DoesNotContain("no sample of the track is a sync sample", finding.Message);
+    }
+
+    [Fact]
+    public void Samples_without_a_declared_sample_entry_are_not_judged_as_data_of_this_file()
+    {
+        var init = Renamed(Init(), "trex", "free");
+        var flagged = new Traf { DefaultFlags = SyncFlags };
+        var whole = File(init, [flagged], [flagged]);
+        var undeclared = TestPipeline.Run(whole[..^150]);
+        var declared = TestPipeline.Run(File(init, [flagged with { Description = 1 }], [flagged with { Description = 1 }])[..^150]);
+
+        // The same damage is judged when the sample entry (and with it the data reference) is declared...
+        Assert.Contains("table.offset-past-eof", declared.ValidationRules);
+        Assert.Equal(CoverageState.Complete, declared.Coverage("chunk-layout").State);
+        // ...and left unjudged, with coverage that says why, when no sample entry is declared.
+        Assert.Equal(4, Track(undeclared).Count);
+        Assert.DoesNotContain("table.offset-past-eof", undeclared.ValidationRules);
+        Assert.DoesNotContain("table.offset-outside-mdat", undeclared.ValidationRules);
+        Assert.Equal((CoverageState.Partial, "sample-entry-unknown"), (undeclared.Coverage("sample-positions", 1).State, undeclared.Coverage("sample-positions", 1).Reason));
+        Assert.Equal((CoverageState.Partial, "sample-entry-unknown"), (undeclared.Coverage("chunk-layout").State, undeclared.Coverage("chunk-layout").Reason));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_last_run_that_takes_the_job_past_its_read_budget_is_not_reported_complete(bool withMehd)
+    {
+        // The first fragment is larger than a read-cache page, so mehd (in moov) and the last fragment are on different pages:
+        // reading mehd after the fragments would be a read of its own, after the last budget check.
+        var bytes = File(Init(mehd: withMehd ? 160 : null), [new Traf { Runs = [new Run { Sizes = [5000, 100] }] }], [new Traf()]);
+        var layout = Mp4BoxWalker.Walk(bytes);
+        Assert.NotEqual(layout.First(b => b.Type == "mvex").Offset / 4096, layout.Last(b => b.Type == "moof").Offset / 4096);
+        var measure = AnalysisBudget.Unlimited();
+        IndexOnly(bytes, measure);
+        var needed = measure.ReadBytes;
+
+        var enough = IndexOnly(bytes, new AnalysisBudget(TimeSpan.FromMinutes(1), needed + 1, long.MaxValue, default));
+        Assert.Equal(CoverageState.Complete, enough.Coverage.Single(c => c.Scope == FragmentIndexer.Scope).State);
+
+        var short1 = IndexOnly(bytes, new AnalysisBudget(TimeSpan.FromMinutes(1), needed - 1, long.MaxValue, default));
+        var fragments = short1.Coverage.Single(c => c.Scope == FragmentIndexer.Scope);
+        Assert.Equal(CoverageState.Partial, fragments.State);
+        Assert.Equal("read-budget", fragments.Reason);
+        Assert.Equal(CoverageState.Partial, short1.Tracks[0].Coverage.State);
+    }
+
+    [Fact]
+    public void A_run_that_passes_the_supported_decode_time_range_stops_being_indexed_there()
+    {
+        var start = long.MaxValue - 600;
+        var analyzed = TestPipeline.Run(File(Init(),
+            [new Traf { Tfdt = (ulong)start, Runs = [new Run { Sizes = [10, 10, 10], Durations = [512, 512, 512] }] }],
+            [new Traf()],
+            [new Traf { Tfdt = 1024 }]));
+        var result = analyzed.Index.Tracks[0];
+
+        // Sample 1 ends inside the range; sample 2 would end past 2^63 - 1, so it, sample 3 and the fragment without tfdt are left out.
+        Assert.Equal([start, 1024L, 1536], Enumerable.Range(0, result.Index.Count).Select(result.Index.Dts));
+        Assert.Equal(7, result.Index.DeclaredCount);
+        Assert.Equal(CoverageState.Partial, result.Coverage.State);
+        Assert.Equal("decode-time-unsupported", result.Coverage.Reason);
+        Assert.Equal(CoverageState.Partial, Fragments(analyzed).State);
     }
 
     [Fact]
@@ -774,5 +881,36 @@ public sealed class FragmentIndexTests
         Assert.Equal(7, result.Index.Count);
         Assert.Equal(int.MaxValue, result.Index.DeclaredCount);
         Assert.Equal("sample-cap", result.Coverage.Reason);
+    }
+
+    [Fact]
+    public void A_state_budget_too_small_for_a_run_entry_indexes_no_sample_without_one_and_fails_no_check()
+    {
+        // No trex and no tfhd values: every run carries "not declared" markers, which live in its run entry.
+        var bytes = File(Renamed(Init(), "trex", "free"), [new Traf()], [new Traf()]);
+        var states = new List<(long Budget, int Samples)>();
+        for (long stateBytes = 100_000; stateBytes <= 600_000; stateBytes += 20_000)
+        {
+            using var source = new MemoryMediaSource(bytes);
+            var options = AnalysisOptions.Default with { MaxStateBytes = stateBytes };
+            var snapshot = OpenMediaPipeline.Run(source, new FileIdentity("memory", bytes.Length, DateTime.UnixEpoch), options, AnalyzerRegistry.Default);
+            var index = snapshot.IndexOf(1);
+            if (index is null) continue;
+
+            Assert.DoesNotContain(snapshot.Coverage, c => c.State == CoverageState.Failed);
+            Assert.All(Enumerable.Range(0, index.Count), i =>
+            {
+                Assert.InRange(index.ChunkOf(i), 0, index.ChunkCount - 1);
+                Assert.Equal(RunAssumptions.Flags | RunAssumptions.Description, index.AssumptionsOf(i));
+                Assert.False(index.IsSyncDeclared(i));
+            });
+            if (index.Count < 4)
+                Assert.Contains(snapshot.Coverage, c => c.Scope == SampleIndexBuilder.Scope && c.State == CoverageState.Partial && c.Reason == "state-budget");
+            states.Add((stateBytes, index.Count));
+        }
+
+        // The sweep crosses the point where the run entries fit but the samples do not, and the point where both fit.
+        Assert.Contains(states, s => s.Samples == 0);
+        Assert.Contains(states, s => s.Samples == 4);
     }
 }

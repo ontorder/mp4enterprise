@@ -25,7 +25,7 @@ internal static class FragmentRules
 
     public static readonly RuleInfo MissingDefault = new("fragment.missing-default", Severity.Error, FindingBasis.Spec,
         "Sample value has no source in the fragment or the movie",
-        "A sample of a track run (trun) leaves out its size or duration, and neither the track fragment header (tfhd) nor the track extends box (trex) supplies a default. Without a size the sample cannot be located, so the run is not indexed; a missing duration is taken as 0.",
+        "A sample of a track run (trun) leaves out a value, and neither the track fragment header (tfhd) nor the track extends box (trex) supplies a default. Without a size the sample cannot be located and without a duration it cannot be timed, so the run is not indexed and the samples after it wait for the next tfdt. Without sample flags the sync state is unknown, and without a sample description index no sample entry applies: those samples are indexed, but no group of pictures is derived from them and their bytes are not examined. No value is guessed.",
         "Check whether the movie has a trex box for the track (mvex) and which fields the tfhd and trun flags declare.")
     { Source = new("ISO/IEC 14496-12", "Track Extends Box / Track Fragment Header Box / Track Fragment Run Box"), MinSeverity = Severity.Warning, MaxSeverity = Severity.Error };
 

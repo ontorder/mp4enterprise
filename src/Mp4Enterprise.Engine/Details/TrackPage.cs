@@ -121,9 +121,13 @@ internal static class TrackPage
             recorder.Field("track.peak_bitrate", "Peak bitrate", CellText.Bitrate(peak), $"the busiest whole second of decode time, the one that starts at {CellText.Clock(stats.PeakSecond)}");
         recorder.Field("track.sample_size", "Sample size", $"{Fmt.Dec(stats.SmallestSample)} to {Fmt.Dec(stats.LargestSample)} bytes", "smallest and largest sample");
 
-        recorder.Field("track.sync", "Sync samples", Fmt.Dec(stats.SyncSamples), stats.SyncSamples == stats.Samples
-            ? "every sample is a sync sample: decoding can start anywhere (audio, or video that uses only intra pictures)"
-            : $"{Fmt.Num(100.0 * stats.SyncSamples / stats.Samples, "0.##")} % of the samples; decoding can only start at one of them");
+        if (stats.SyncUndeclaredSamples > 0)
+            recorder.Field("track.sync", "Sync samples", $"{Fmt.Dec(stats.SyncSamples)} declared, {Fmt.Dec(stats.SyncUndeclaredSamples)} not declared",
+                "some fragment samples have no sample flags (none in trun, tfhd or trex), so whether decoding can start at them is unknown; no group of pictures is derived for this track");
+        else
+            recorder.Field("track.sync", "Sync samples", Fmt.Dec(stats.SyncSamples), stats.SyncSamples == stats.Samples
+                ? "every sample is a sync sample: decoding can start anywhere (audio, or video that uses only intra pictures)"
+                : $"{Fmt.Num(100.0 * stats.SyncSamples / stats.Samples, "0.##")} % of the samples; decoding can only start at one of them");
         if (stats.Gop is { } gop)
         {
             var lengths = gop.Regular ? $"all {Fmt.Dec(gop.MinLength)} samples long" : $"{Fmt.Dec(gop.MinLength)} to {Fmt.Dec(gop.MaxLength)} samples long";

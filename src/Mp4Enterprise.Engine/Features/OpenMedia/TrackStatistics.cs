@@ -41,6 +41,8 @@ internal sealed record TrackStatistics(int Track, int Samples, ulong Bytes, doub
     public uint SmallestSample { get; init; }
     public uint LargestSample { get; init; }
     public int SyncSamples { get; init; }
+    /// <summary>Fragment samples whose sync state the file does not declare; they are not counted in <see cref="SyncSamples"/>.</summary>
+    public int SyncUndeclaredSamples { get; init; }
     public GopStatistics? Gop { get; init; }
     /// <summary>True when some sample is composed (shown) earlier than one that precedes it in decoding order.</summary>
     public bool HasReordering { get; init; }
@@ -67,6 +69,7 @@ internal sealed record TrackStatistics(int Track, int Samples, ulong Bytes, doub
         ulong bytes = 0;
         uint smallest = uint.MaxValue, largest = 0;
         var sync = 0;
+        var undeclared = index.HasUndeclaredSync ? 0 : -1;
         var deltas = new Dictionary<uint, int>();
         var overflow = false;
         long maxCts = long.MinValue, maxBack = 0;
@@ -78,6 +81,7 @@ internal sealed record TrackStatistics(int Track, int Samples, ulong Bytes, doub
             smallest = Math.Min(smallest, size);
             largest = Math.Max(largest, size);
             if (index.IsSync(i)) sync++;
+            else if (undeclared >= 0 && !index.IsSyncDeclared(i)) undeclared++;
 
             if (i < count - 1 && !overflow)
             {
@@ -145,6 +149,7 @@ internal sealed record TrackStatistics(int Track, int Samples, ulong Bytes, doub
             SmallestSample = smallest,
             LargestSample = largest,
             SyncSamples = sync,
+            SyncUndeclaredSamples = Math.Max(undeclared, 0),
             Gop = BuildGop(index, gops, result),
             HasReordering = reordering,
             ReorderSeconds = scale == 0 ? 0 : (double)maxBack / scale,

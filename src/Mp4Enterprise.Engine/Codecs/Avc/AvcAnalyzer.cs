@@ -610,7 +610,7 @@ internal sealed partial class AvcTrackScanner
             text += $" (first {head:N0}, last {tail:N0}, {middle:N0} sampled in the middle)";
         }
         if (beyondEnd + partlyBeyondEnd > 0) text += $"; {beyondEnd + partlyBeyondEnd:N0} sample(s) lie beyond the end of the file, wholly or in part";
-        if (unsupported > 0) text += $"; {unsupported:N0} sample(s) belong to a sample entry that is not H.264";
+        if (unsupported > 0) text += $"; {unsupported:N0} sample(s) belong to a sample entry that is not H.264, or to no declared sample entry";
         if (stopReason is "time-budget" or "read-budget") text += "; the analysis budget ran out";
         else if (stopReason == "state-budget") text += "; the memory budget for observations ran out";
         return text;

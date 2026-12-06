@@ -2,6 +2,7 @@ using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Features.IndexSamples;
 using Mp4Enterprise.Engine.Fields;
+using Mp4Enterprise.Engine.Formats.IsoBmff;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
 
 namespace Mp4Enterprise.Engine.Validate;
@@ -54,6 +55,7 @@ internal static class ChunkLayoutValidator
 
         long wanted = 0;
         long externalChunks = 0;
+        long unknownEntryChunks = 0;
         foreach (var result in usable)
         {
             var external = context.ExternalDescriptions(result.Track);
@@ -63,6 +65,7 @@ internal static class ChunkLayoutValidator
                 if (!TryExtent(result, c, external, 0, out _, out var isExternal))
                 {
                     if (isExternal) externalChunks++;
+                    else if ((result.Index.Chunk(c).Assumed & RunAssumptions.Description) != 0) unknownEntryChunks++;
                     continue;
                 }
                 wanted++;
@@ -101,6 +104,11 @@ internal static class ChunkLayoutValidator
                 {
                     Detail = "Some samples were not indexed, so the unreferenced media data cannot be told reliably."
                 };
+            if (unknownEntryChunks > 0)
+                return new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Partial, "sample-entry-unknown")
+                {
+                    Detail = $"{Fmt.Dec(unknownEntryChunks)} track runs have no declared sample entry, so whether their data is in this file is unknown; they were left out."
+                };
             if (externalChunks > 0)
                 return new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Partial, "external-data")
                 {
@@ -134,6 +142,8 @@ internal static class ChunkLayoutValidator
             isExternal = true;
             return false;
         }
+        // Without a declared sample entry the data reference is unknown: the run may not be stored in this file.
+        if ((info.Assumed & RunAssumptions.Description) != 0) return false;
         var last = info.FirstSample + info.SampleCount - 1;
         var size = index.Size(last);
         var tail = index.Offset(last);

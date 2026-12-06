@@ -56,6 +56,8 @@ internal sealed class FragmentIndexer
     private long sampleCount;
     private long unattributedSamples;
     private long work;
+    private MehdInfo? mehd;
+    private int mehdBox = -1;
 
     private FragmentIndexer(MovieModel movie, BoxTree tree, IMediaSource source, AnalysisBudget budget, FindingSink findings,
         IndexLimits limits, SampleQuota quota)
@@ -91,6 +93,7 @@ internal sealed class FragmentIndexer
             });
 
         var trex = ReadTrex();
+        ReadMehd();
         foreach (var result in tracks)
         {
             var state = new TrackState(result, trex.GetValueOrDefault(result.Track.TrackId));
@@ -116,6 +119,10 @@ internal sealed class FragmentIndexer
                 Incomplete("fragment-cut", "The last movie fragment is cut by the end of the file; only what lies inside the file was read.");
         }
 
+        // The last reads can take the job past its budget after the last poll: that is still a budget that ran out during this stage.
+        // Nothing below reads the file (mehd was read before the fragments), so this is the stage's last word on its budget.
+        if (!budgetCut && budget.ShouldStop()) Cut();
+
         var results = new List<TrackIndexResult>(states.Count);
         foreach (var state in states) results.Add(Finish(state));
         CheckMehd(results);
@@ -137,6 +144,17 @@ internal sealed class FragmentIndexer
             if (info is not null) map.TryAdd(info.TrackId, info);
         }
         return map;
+    }
+
+    /// <summary>Read up front, so that judging it after the fragments needs no further read.</summary>
+    private void ReadMehd()
+    {
+        var mvex = tree.FindChild(movie.MoovBoxIndex, "mvex");
+        var index = mvex < 0 ? -1 : tree.FindChild(mvex, "mehd");
+        if (index < 0 || tree[index].IsCut) return;
+        var node = tree[index];
+        mehd = MehdBox.Parse(ReadSmall(node), Quiet(node));
+        mehdBox = index;
     }
 
     private bool DeclaresCmaf()
@@ -246,13 +264,17 @@ internal sealed class FragmentIndexer
         var trex = state.Trex;
         var declaredDescription = tfhd.SampleDescriptionIndex ?? trex?.DefaultSampleDescriptionIndex;
         var defaults = new RunDefaults(
-            declaredDescription ?? 1,
+            declaredDescription ?? 0,
             declaredDescription is null,
             tfhd.DefaultSampleDuration ?? trex?.DefaultSampleDuration,
             tfhd.DefaultSampleSize ?? trex?.DefaultSampleSize,
             tfhd.DefaultSampleFlags ?? trex?.DefaultSampleFlags);
         var entries = state.Track.Entries.Count;
-        if (defaults.Description == 0 || (entries > 0 && defaults.Description > entries))
+        if (declaredDescription is null)
+            findings.Report(FragmentRules.MissingDefault, tfhdNode.Key,
+                $"A track fragment of the {state.Track.Name} has no sample description index: tfhd gives none and the movie has no trex default. No sample entry is known to apply, so the bytes of its samples are not examined.",
+                tfhdNode.PayloadOffset, Severity.Warning);
+        else if (defaults.Description == 0 || (entries > 0 && defaults.Description > entries))
             findings.Report(FragmentRules.DescriptionIndex, tfhdNode.Key,
                 $"A track fragment of the {state.Track.Name} uses sample description {Fmt.Dec(defaults.Description)}{(tfhd.SampleDescriptionIndex is null ? " (the trex default)" : "")}, but stsd holds {Fmt.Dec(entries)}.",
                 tfhdNode.PayloadOffset, evidence: [new("description-index", Fmt.Dec(defaults.Description)), new("entries", Fmt.Dec(entries))]);
@@ -322,7 +344,8 @@ internal sealed class FragmentIndexer
         state.HasTimeline = true;
     }
 
-    private readonly record struct RunDefaults(uint Description, bool DescriptionAssumed, uint? Duration, uint? Size, uint? Flags);
+    /// <summary>What a traf's samples inherit. <see cref="Description"/> is 0 when <see cref="DescriptionUndeclared"/>: no entry is guessed.</summary>
+    private readonly record struct RunDefaults(uint Description, bool DescriptionUndeclared, uint? Duration, uint? Size, uint? Flags);
 
     /// <summary>Indexes the runs of a traf. Returns the end of its data, or null when a run could not be followed to its end.</summary>
     private long? ReadRuns(int traf, TrackState state, long? baseOffset, RunDefaults defaults)
@@ -401,23 +424,30 @@ internal sealed class FragmentIndexer
                     $"A track run of the {state.Track.Name} has no sample sizes and neither tfhd nor trex supplies a default size; its {Fmt.Dec(count)} samples cannot be located.",
                     node.PayloadOffset, Severity.Error, evidence: [new("samples", Fmt.Dec(count))]);
             }
-            if (!hasDuration && defaults.Duration is null && count > 0)
+            var timed = hasDuration || defaults.Duration is not null;
+            if (!timed && count > 0)
             {
-                state.Incomplete("durations-unknown", "Some fragment samples have no duration in trun, tfhd or trex; they were indexed with a duration of 0, so the decode times after them are not known.");
+                state.Incomplete("durations-unknown", "Some fragment samples have no duration in trun, tfhd or trex, so they could not be timed and were not indexed.");
                 findings.Report(FragmentRules.MissingDefault, node.Key,
-                    $"A track run of the {state.Track.Name} has no sample durations and neither tfhd nor trex supplies a default; its {Fmt.Dec(count)} samples were given a duration of 0.",
-                    node.PayloadOffset, Severity.Warning, evidence: [new("samples", Fmt.Dec(count))]);
+                    $"A track run of the {state.Track.Name} has no sample durations and neither tfhd nor trex supplies a default; its {Fmt.Dec(count)} samples cannot be timed and were not indexed, and the decode time after them is unknown until the next tfdt.",
+                    node.PayloadOffset, Severity.Error, evidence: [new("samples", Fmt.Dec(count))]);
             }
             if (firstFlags is not null && hasFlags)
                 findings.Report(FragmentRules.FlagsConflict, node.Key,
                     $"A track run of the {state.Track.Name} has both first_sample_flags and per-sample flags.", node.PayloadOffset + 1, fieldPath: "trun.flags");
 
-            var assumed = defaults.DescriptionAssumed ? RunAssumptions.Description : RunAssumptions.None;
+            var assumed = defaults.DescriptionUndeclared ? RunAssumptions.Description : RunAssumptions.None;
             if (!hasFlags && defaults.Flags is null)
             {
                 assumed |= RunAssumptions.Flags;
                 if (firstFlags is not null) assumed |= RunAssumptions.FirstFlagsDeclared;
-                if (firstFlags is null || count > 1) state.FlagsKnown = false;
+                if (firstFlags is null || count > 1)
+                {
+                    state.FlagsKnown = false;
+                    findings.Report(FragmentRules.MissingDefault, node.Key,
+                        $"A track run of the {state.Track.Name} has no sample flags and neither tfhd nor trex supplies a default; the sync state of {(firstFlags is null ? Fmt.Dec(count) : Fmt.Dec(count - 1L))} samples is unknown.",
+                        node.PayloadOffset, Severity.Warning, evidence: [new("samples", Fmt.Dec(count))]);
+                }
             }
 
             var perSample = 4 * BitOperations.PopCount(flags & (TrunBox.SampleDurationPresent | TrunBox.SampleSizePresent | TrunBox.SampleFlagsPresent | TrunBox.SampleCompositionOffsetPresent));
@@ -425,7 +455,7 @@ internal sealed class FragmentIndexer
             var available = perSample == 0 ? count : (uint)Math.Min(count, Math.Max(0, room) / perSample);
 
             var run = new RunShape(trunIndex, node, version, flags, available, headerBytes, perSample, firstFlags, description, assumed);
-            var end = PlaceRun(state, run, placeable ? start : null, defaults);
+            var end = PlaceRun(state, run, placeable ? start : null, timed, defaults);
             if (budgetCut) return null;
             if (available < count)
             {
@@ -448,7 +478,7 @@ internal sealed class FragmentIndexer
     /// time are not indexed but still advance time; entries that carry neither size nor duration are skipped arithmetically
     /// rather than read. Returns the end of the run's data, or null when it cannot be told.
     /// </summary>
-    private long? PlaceRun(TrackState state, in RunShape run, long? start, RunDefaults defaults)
+    private long? PlaceRun(TrackState state, in RunShape run, long? start, bool timed, RunDefaults defaults)
     {
         var index = state.Index;
         var flags = run.Flags;
@@ -459,7 +489,12 @@ internal sealed class FragmentIndexer
         var hasComposition = (flags & TrunBox.SampleCompositionOffsetPresent) != 0;
 
         long granted = 0;
-        if (start is not null && state.ClockKnown && !state.Stopped)
+        var lostBefore = !state.ClockKnown;
+        // The run's entry is secured before its samples: it carries what the file does not declare about them, so a sample is
+        // never indexed without it.
+        if (start is not null && timed && state.ClockKnown && !state.Stopped && available > 0 && !index.TryReserveChunk())
+            state.Stop("state-budget", "There was not enough analysis memory to index every fragment run.");
+        if (start is not null && timed && state.ClockKnown && !state.Stopped)
         {
             var room = Math.Max(0L, limits.MaxSamplesPerTrack - (long)index.Count);
             granted = quota.Take(Math.Min(available, room));
@@ -468,8 +503,6 @@ internal sealed class FragmentIndexer
                     ? $"Only the first {Fmt.Dec(limits.MaxSamplesPerTrack)} samples of the track were indexed."
                     : "The per-file sample limit was used up before every fragment sample was indexed.");
         }
-        else if (start is not null && !state.ClockKnown && available > 0)
-            state.Incomplete(state.ClockReason ?? "decode-time-unknown", state.ClockDetail ?? "Some fragment samples have no known decode time and were not indexed.");
 
         var payloadStart = run.Node.PayloadOffset + run.HeaderBytes;
         SequentialReader? reader = run.PerSample == 0 ? null
@@ -481,7 +514,7 @@ internal sealed class FragmentIndexer
         long appended = 0, walked = 0;
         var broken = false;
         // Indexed samples: every field is read.
-        for (; walked < granted && !state.Stopped; walked++)
+        for (; walked < granted && !state.Stopped && state.ClockKnown; walked++)
         {
             if ((++work & PollMask) == 0 && budget.ShouldStop())
             {
@@ -499,7 +532,17 @@ internal sealed class FragmentIndexer
             }
             var composition = unchecked((int)raw);
             var dts = state.Clock;
-            var sync = (sampleFlags & SampleFlagsText.NonSync) == 0;
+            if (duration > long.MaxValue - dts || Math.Max(composition, 0) > long.MaxValue - dts - duration)
+            {
+                // The sample's own end (decode or composition) passes the supported range: neither it nor what follows is indexed.
+                state.LoseClock("decode-time-unsupported", "Decode time passes 2^63 - 1 ticks, beyond the range this inspection handles; the samples from that point on were not indexed.");
+                position = size > long.MaxValue - position ? long.MaxValue : position + size;
+                walked++;
+                break;
+            }
+            // Without sample flags the sync state is unknown: it is stored as not sync and marked on the run, never assumed.
+            var declared = hasFlags || defaults.Flags is not null || (walked == 0 && run.FirstFlags is not null);
+            var sync = declared && (sampleFlags & SampleFlagsText.NonSync) == 0;
             if (!index.TryAppend(position, size, dts, composition, duration, sync, index.ChunkCount, run.Description))
             {
                 state.Stop("state-budget", "There was not enough analysis memory to index every fragment sample.");
@@ -544,8 +587,16 @@ internal sealed class FragmentIndexer
             }
         }
         var notIndexed = available - appended;
-        if (start is not null && state.ClockKnown && !budgetCut) state.Skipped += Math.Max(0, notIndexed);
-        else if (!budgetCut) state.Unplaced += notIndexed;
+        if (!budgetCut && notIndexed > 0)
+        {
+            // Left out for a reason of their own (no place, no duration, no decode time), or only because of a cap.
+            if (start is null || !timed || lostBefore || !state.ClockKnown) state.Unplaced += notIndexed;
+            else state.Skipped += notIndexed;
+            if (start is not null && timed && (lostBefore || !state.ClockKnown))
+                state.Incomplete(state.ClockReason ?? "decode-time-unknown", state.ClockDetail ?? "Some fragment samples have no known decode time and were not indexed.");
+        }
+        if (!timed && available > 0)
+            state.LoseClock("durations-unknown", "Some fragment samples have no duration in trun, tfhd or trex, so the decode times after them are not known and the samples that depend on them were not indexed.");
         if (broken)
         {
             state.Incomplete("run-cut", "A track run could not be read to its end.");
@@ -655,12 +706,8 @@ internal sealed class FragmentIndexer
     private void CheckMehd(IReadOnlyList<TrackIndexResult> results)
     {
         if (budgetCut || fileReason is not null || movie.TimeScale == 0) return;
-        var mvex = tree.FindChild(movie.MoovBoxIndex, "mvex");
-        var mehdIndex = mvex < 0 ? -1 : tree.FindChild(mvex, "mehd");
-        if (mehdIndex < 0 || tree[mehdIndex].IsCut) return;
-        var node = tree[mehdIndex];
-        var mehd = MehdBox.Parse(ReadSmall(node), Quiet(node));
-        if (mehd is null || mehd.FragmentDuration == 0) return;
+        if (mehd is null || mehdBox < 0 || mehd.FragmentDuration == 0) return;
+        var node = tree[mehdBox];
 
         // mehd is the duration of the longest track. Writers count it either as the sum of the sample durations or as the end of
         // the track's timeline (which includes a non-zero first tfdt or gaps between fragments), so a value that matches either is accepted.
@@ -836,7 +883,12 @@ internal sealed class FragmentIndexer
                 LoseClock("decode-time-unknown", "The durations of some fragment samples could not be read, so the decode times after them are not known.");
                 return;
             }
-            var step = (UInt128)samples * (defaultDuration ?? 0);
+            if (defaultDuration is not { } each)
+            {
+                LoseClock("durations-unknown", "Some fragment samples have no duration in trun, tfhd or trex, so the decode times after them are not known and the samples that depend on them were not indexed.");
+                return;
+            }
+            var step = (UInt128)samples * each;
             if (step > (UInt128)(long.MaxValue - Clock))
             {
                 LoseClock("decode-time-unsupported", "Decode time passes 2^63 - 1 ticks, beyond the range this inspection handles; the samples after that point were not indexed.");

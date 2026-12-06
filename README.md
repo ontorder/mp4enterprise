@@ -126,12 +126,18 @@ is not implemented; logs can contain local paths and should be handled according
   scope `fragments` reports `complete`, `no-fragments` (initialization segment,
   not degrading), `missing-init` (media segment alone, degrading), cut fragments,
   unattributed samples and budgets; a track whose fragment samples are not all
-  indexed is partial too. Unsupported or unreadable decode times (tfdt of 2^63 or
-  more) are never replaced: those samples wait for the next tfdt
-  (`decode-time-unsupported`/`decode-time-unknown`), unplaced runs still advance time,
-  missing durations make coverage `durations-unknown`, and sync flags or sample entries
-  that no trun/tfhd/trex declares are shown as assumed and are not judged by sync
-  checks. Decode time that goes back keeps a separate, reachable Media-view second.
+  indexed is partial too. Nothing the file does not declare is guessed. A decode
+  time that is unreadable or would pass 2^63 - 1 ticks, or a run without any
+  duration, is never replaced: those samples are not indexed and the ones after
+  them wait for the next tfdt (`decode-time-unsupported`, `decode-time-unknown`,
+  `durations-unknown`); unplaced runs still advance time by their known durations.
+  Samples without sample flags have no sync state (shown as not declared, no group
+  of pictures derived for the track, no sync checks) and samples without a sample
+  description index have no sample entry: their bytes are not examined and, since
+  the data reference is unknown, their positions and layout are not judged
+  (`sample-entry-unknown`); `fragment.missing-default` reports both. A budget that runs out during the last
+  run still yields partial coverage. Decode time that goes back keeps a separate,
+  reachable Media-view second.
   Not covered: sample groups/sync from traf
   sbgp/sgpd, sidx/mfra cross-checks, encryption (senc/saiz/saio), `imda`/external
   data references, and fragment-aware writer or comparison work.
