@@ -1,0 +1,693 @@
+using Mp4Enterprise.Core;
+using Mp4Enterprise.Engine.Assessment;
+using Mp4Enterprise.Engine.Common;
+using Mp4Enterprise.Engine.Features.ExternalTools;
+using Mp4Enterprise.Engine.Features.IndexSamples;
+
+namespace Mp4Enterprise.Engine.Tests;
+
+/// <summary>In-memory stand-ins for the probe and decode ports, and the records they answer with.</summary>
+internal static class ExternalFakes
+{
+    public const string Sha = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    public static ToolAvailability Available(string role) =>
+        new(role, $@"C:\tools\{role}.exe", new ToolIdentity(role, $@"C:\tools\{role}.exe", 1234, Sha, $"{role} version 9.9-fake", "9.9-fake"));
+
+    public static ToolAvailability Missing(string role, string reason, string? detail = null) => new(role, $@"C:\tools\{role}.exe", null, reason, detail);
+
+    public static ToolRun Run(string program, ToolEnd end = ToolEnd.Exited, int? exitCode = 0, params string[] stderr) =>
+        new(program, ["-fake"], end, end == ToolEnd.Exited ? exitCode : null, TimeSpan.FromMilliseconds(5))
+        {
+            StderrLines = stderr.Length,
+            StderrKept = stderr
+        };
+
+    /// <summary>A decode run that exited with code zero, said it reached the end and logged nothing.</summary>
+    public static DecodeOutcome Clean(long frames = 60) =>
+        new(Run("ffmpeg.exe")) { ReachedEnd = true, Frames = frames, OutTimeMicroseconds = 2_000_000 };
+
+    public static DecodeOutcome Logged(DecodeMessageKind kind, string text, bool outputSide = false, long count = 1)
+    {
+        var level = kind == DecodeMessageKind.Warning ? "warning" : kind == DecodeMessageKind.Error ? "error" : "info";
+        return Clean() with
+        {
+            Errors = !outputSide && kind == DecodeMessageKind.Error ? count : 0,
+            Warnings = !outputSide && kind == DecodeMessageKind.Warning ? count : 0,
+            Concealment = !outputSide && kind == DecodeMessageKind.Concealment ? count : 0,
+            OutputSideLines = outputSide ? count : 0,
+            Messages = [new DecodeMessage(kind, level, outputSide ? "null" : "h264", text, text, count, outputSide)]
+        };
+    }
+
+    /// <summary>One stream per track, matched by track ID, 60 seconds long in a 1/1000 time base.</summary>
+    public static List<ProbeStream> StreamsOf(Analyzed file) => file.Movie.Tracks.Select(t => new ProbeStream(t.Ordinal - 1)
+    {
+        Id = "0x" + t.TrackId.ToString("x"),
+        CodecType = t.IsVideo ? "video" : t.IsAudio ? "audio" : "data",
+        CodecName = t.IsVideo ? "h264" : t.IsAudio ? "aac" : "unknown",
+        TimeBaseNumerator = 1,
+        TimeBaseDenominator = 1000,
+        DurationTs = 60_000
+    }).ToList();
+
+    /// <summary>The packets a demuxer that agrees with the sample tables would deliver, track after track.</summary>
+    public static List<ProbePacket> PacketsOf(Analyzed file)
+    {
+        var packets = new List<ProbePacket>();
+        foreach (var track in file.Index.Tracks)
+            for (var i = 0; i < track.Index.Count; i++)
+                packets.Add(new ProbePacket(track.Track.Ordinal - 1, null, null, null, track.Index.Size(i), track.Index.Offset(i), track.Index.IsSync(i), false, false));
+        return packets;
+    }
+}
+
+internal sealed class FakeProber : IProbeBackend
+{
+    public ToolAvailability Availability { get; init; } = ExternalFakes.Available("ffprobe");
+    public List<ProbeStream> Streams { get; set; } = [];
+    public List<ProbePacket> Packets { get; set; } = [];
+    public ToolRun? StreamsRun { get; init; }
+    public ToolRun? PacketsRun { get; init; }
+    public List<ProbeRequest> Requests { get; } = [];
+
+    public ProbeOutcome Probe(ProbeRequest request, IProbeObserver observer, CancellationToken token)
+    {
+        Requests.Add(request);
+        long records = 0;
+        if (!request.Packets)
+        {
+            foreach (var stream in Streams) { observer.Stream(stream); records++; }
+            observer.Format(new ProbeFormat("mov,mp4,m4a,3gp,3g2,mj2", Streams.Count, "0.000000", "60.000000"));
+            return new ProbeOutcome(StreamsRun ?? ExternalFakes.Run("ffprobe.exe"), records + 1, 0, false);
+        }
+        foreach (var packet in Packets)
+        {
+            if (records >= request.MaxPackets) return new ProbeOutcome(ExternalFakes.Run("ffprobe.exe", ToolEnd.OutputLimit), records, 0, true);
+            observer.Packet(packet);
+            records++;
+        }
+        return new ProbeOutcome(PacketsRun ?? ExternalFakes.Run("ffprobe.exe"), records, 0, false);
+    }
+}
+
+internal sealed class FakeDecoder : IDecodeBackend
+{
+    public ToolAvailability Availability { get; init; } = ExternalFakes.Available("ffmpeg");
+    public Func<string, bool?> Can { get; init; } = _ => true;
+    public Func<DecodeRequest, DecodeOutcome> Answer { get; init; } = _ => ExternalFakes.Clean();
+    public List<DecodeRequest> Requests { get; } = [];
+
+    public bool? CanDecode(string codecName) => Can(codecName);
+
+    public DecodeOutcome Decode(DecodeRequest request, CancellationToken token)
+    {
+        Requests.Add(request);
+        return Answer(request);
+    }
+}
+
+public sealed class ExternalStageTests
+{
+    private const string MediaPath = @"C:\media\input.mp4";
+
+    private static readonly Lazy<Analyzed> TwoTracks = new(() =>
+        TestPipeline.Run(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "avc_aac_bframes.mp4"))));
+
+    private static Analyzed Fixture => TwoTracks.Value;
+
+    private static ExternalResult Run(ExternalToolsPlan plan, Analyzed? file = null, AnalysisBudget? budget = null, long maxPackets = long.MaxValue)
+    {
+        file ??= Fixture;
+        return ExternalStage.Run(plan, file.Movie, file.Index, MediaPath, budget ?? AnalysisBudget.Unlimited(), maxPackets);
+    }
+
+    private static FakeProber Prober(Analyzed? file = null) => new()
+    {
+        Streams = ExternalFakes.StreamsOf(file ?? Fixture),
+        Packets = ExternalFakes.PacketsOf(file ?? Fixture)
+    };
+
+    private static CoverageEntry Entry(ExternalResult result, string stage, string scope, int track = 0) =>
+        Assert.Single(result.Coverage, c => c.Stage == stage && c.Scope == scope && c.Track == track);
+
+    private static CoverageEntry DecodeEntry(ExternalResult result, int track) => Entry(result, "decode", "decode", track);
+
+    private static string[] Rules(ExternalResult result) => result.Findings.Items.Select(f => f.RuleId).Distinct().Order(StringComparer.Ordinal).ToArray();
+
+    // ---- nothing requested ----
+
+    [Fact]
+    public void An_analysis_without_external_tools_says_that_nothing_was_probed_or_decoded()
+    {
+        foreach (var result in new[] { Run(new ExternalToolsPlan()), ExternalStage.Run(null, Fixture.Movie, Fixture.Index, MediaPath, AnalysisBudget.Unlimited(), 10) })
+        {
+            Assert.False(result.Requested);
+            Assert.Empty(result.Findings.Items);
+            Assert.Empty(result.Runs);
+            Assert.All(result.Coverage, c => Assert.Equal((CoverageState.Skipped, "not-requested", false), (c.State, c.Reason, c.Degrades)));
+            Assert.Contains("no frame or audio block was decoded", DecodeEntry(result, 0).Detail);
+        }
+    }
+
+    // ---- decode: what a clean run may and may not claim ----
+
+    [Fact]
+    public void A_full_decode_without_messages_is_complete_coverage_and_never_a_verdict()
+    {
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = Prober(), Decoder = decoder });
+
+        Assert.Empty(result.Findings.Items);
+        Assert.Equal(2, decoder.Requests.Count);
+        Assert.All(decoder.Requests, r => Assert.Equal((null, null, MediaPath), (r.StartSeconds, r.DurationSeconds, r.Path)));
+        Assert.Equal([0, 1], decoder.Requests.Select(r => r.StreamIndex));
+        foreach (var track in new[] { 1, 2 })
+        {
+            var entry = DecodeEntry(result, track);
+            Assert.Equal((CoverageState.Complete, "complete", false), (entry.State, entry.Reason, entry.Degrades));
+            Assert.Contains("The decoder reported no errors or warnings.", entry.Detail);
+            Assert.EndsWith("This is not proof that the data is undamaged.", entry.Detail);
+        }
+        // Nothing the stage produced calls the file or a track intact, valid, good or passed.
+        var said = string.Join(" ", result.Coverage.Select(c => c.Detail));
+        foreach (var word in new[] { "intact", "passed", "healthy", "no damage", "is sound" })
+            Assert.DoesNotContain(word, said, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, CountOf(said, "undamaged"));
+        Assert.Equal(2, CountOf(said, "not proof that the data is undamaged"));
+    }
+
+    private static int CountOf(string text, string part)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal)) count++;
+        return count;
+    }
+
+    [Fact]
+    public void The_caveat_is_part_of_the_rule_texts_that_report_decoder_messages()
+    {
+        Assert.Contains("not proof that the file is undamaged", ExternalRules.DecodeCaveat);
+        Assert.Contains("unknown unless the decoder said so", ExternalRules.DecodeCaveat);
+    }
+
+    [Fact]
+    public void A_sampled_decode_is_partial_coverage_that_names_what_was_not_decoded()
+    {
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Sampled, SampleWindows = 3, SampleWindowSeconds = 2, Prober = Prober(), Decoder = decoder });
+
+        // Three windows per track over 60 s: at the start, in the middle and ending at the end.
+        Assert.Equal(6, decoder.Requests.Count);
+        Assert.Equal([0d, 29d, 58d], decoder.Requests.Where(r => r.StreamIndex == 0).Select(r => r.StartSeconds!.Value));
+        Assert.All(decoder.Requests, r => Assert.Equal(2d, r.DurationSeconds));
+        foreach (var track in new[] { 1, 2 })
+        {
+            var entry = DecodeEntry(result, track);
+            Assert.Equal((CoverageState.Partial, "sampled", false), (entry.State, entry.Reason, entry.Degrades));
+            Assert.Contains("3 window(s) of 2 s, about 6 s in all", entry.Detail);
+            Assert.Contains("Everything outside the windows was not decoded", entry.Detail);
+            Assert.Contains("not proof that the decoded parts are undamaged", entry.Detail);
+        }
+        Assert.Empty(result.Findings.Items);
+        Assert.Equal([false, true, true], result.Decodes.Where(d => d.Track == 1).Select(d => d.Seeked));
+    }
+
+    [Fact]
+    public void Sample_windows_that_span_the_stream_decode_it_whole_and_say_so()
+    {
+        var prober = Prober();
+        prober.Streams = prober.Streams.Select(s => s with { DurationTs = 4_000 }).ToList();
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Sampled, SampleWindows = 2, SampleWindowSeconds = 2, Prober = prober, Decoder = decoder });
+
+        Assert.Equal(2, decoder.Requests.Count);
+        Assert.All(decoder.Requests, r => Assert.Null(r.StartSeconds));
+        Assert.Equal(CoverageState.Complete, DecodeEntry(result, 1).State);
+        Assert.Contains("The requested sample windows span the whole stream, so it was decoded in full.", DecodeEntry(result, 1).Detail);
+    }
+
+    [Fact]
+    public void A_sampled_decode_places_no_windows_when_the_tool_reported_no_duration()
+    {
+        var prober = Prober();
+        prober.Streams = [prober.Streams[0] with { DurationTs = null }, prober.Streams[1] with { TimeBaseDenominator = null }];
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Sampled, Prober = prober, Decoder = decoder });
+
+        // No duration is assumed and no window is guessed: the track is reported as not decoded.
+        Assert.Empty(decoder.Requests);
+        foreach (var track in new[] { 1, 2 })
+            Assert.Equal((CoverageState.Skipped, "duration-not-reported", true), (DecodeEntry(result, track).State, DecodeEntry(result, track).Reason, DecodeEntry(result, track).Degrades));
+
+        // The same streams with a full decode need no duration.
+        var full = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = prober, Decoder = decoder });
+        Assert.Equal(2, decoder.Requests.Count);
+        Assert.Equal(CoverageState.Complete, DecodeEntry(full, 1).State);
+    }
+
+    // ---- decode: what the decoder said ----
+
+    [Fact]
+    public void Decoder_messages_become_findings_and_output_side_lines_alone_do_not()
+    {
+        ExternalResult With(DecodeOutcome outcome) =>
+            Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = Prober(), Decoder = new FakeDecoder { Answer = r => r.StreamIndex == 0 ? outcome : ExternalFakes.Clean() } });
+
+        var errors = With(ExternalFakes.Logged(DecodeMessageKind.Error, "error while decoding MB # # #", count: 3));
+        var error = Assert.Single(errors.Findings.Items);
+        Assert.Equal(("decode.error-messages", Severity.Error, EntityKey.Track(1)), (error.RuleId, error.Severity, error.Subject));
+        Assert.Contains("3 lines at error level while decoding video track 1", error.Message);
+        Assert.Contains("\"error while decoding MB # # #\" (3 time(s))", error.Message);
+        // The run still finished, so the coverage is complete; it points at the findings instead of repeating a verdict.
+        Assert.Equal(CoverageState.Complete, DecodeEntry(errors, 1).State);
+        Assert.Contains("3 lines at error level", DecodeEntry(errors, 1).Detail);
+        Assert.Contains("see the findings", DecodeEntry(errors, 1).Detail);
+
+        Assert.Equal(["decode.warning-messages"], Rules(With(ExternalFakes.Logged(DecodeMessageKind.Warning, "co located POCs unavailable"))));
+        Assert.Equal(["decode.concealment-reported"], Rules(With(ExternalFakes.Logged(DecodeMessageKind.Concealment, "concealing # DC, # AC, # MV errors in P frame"))));
+
+        // Lines of the discarding output stage are consequences of the run, not evidence about the file.
+        var outputOnly = With(ExternalFakes.Logged(DecodeMessageKind.Error, "Application provided invalid, non monotonically increasing dts", outputSide: true, count: 9));
+        Assert.Empty(outputOnly.Findings.Items);
+        Assert.Contains("The decoder reported no errors or warnings.", DecodeEntry(outputOnly, 1).Detail);
+    }
+
+    [Fact]
+    public void Errors_in_a_window_that_starts_inside_the_stream_are_reported_as_warnings()
+    {
+        var decoder = new FakeDecoder { Answer = r => r.StreamIndex == 0 ? ExternalFakes.Logged(DecodeMessageKind.Error, "reference picture missing") : ExternalFakes.Clean() };
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Sampled, SampleWindows = 2, SampleWindowSeconds = 1, Prober = Prober(), Decoder = decoder });
+
+        var findings = result.Findings.Items.Where(f => f.RuleId == "decode.error-messages").ToArray();
+        Assert.Equal([Severity.Error, Severity.Warning], findings.Select(f => f.Severity));
+        Assert.DoesNotContain("starts inside the stream", findings[0].Message);
+        Assert.Contains("the window at 59 s of video track 1", findings[1].Message);
+        Assert.Contains("The window starts inside the stream, so some of this can stem from starting there.", findings[1].Message);
+        Assert.Contains("2 lines at error level", DecodeEntry(result, 1).Detail);
+    }
+
+    // ---- decode: failure paths ----
+
+    public static TheoryData<string, ToolEnd, int?, bool, string, string?> DecodeFailures() => new()
+    {
+        { "time limit", ToolEnd.TimedOut, null, false, "tool-timeout", null },
+        { "stall", ToolEnd.Stalled, null, false, "tool-stalled", "decode.tool-failed" },
+        { "output limit", ToolEnd.OutputLimit, null, false, "tool-output-limit", null },
+        { "not started", ToolEnd.StartFailed, null, false, "tool-start-failed", null },
+        { "exit code 1", ToolEnd.Exited, 1, false, "tool-exit-nonzero", "decode.tool-failed" },
+        { "exit code 1 after the end", ToolEnd.Exited, 1, true, "tool-exit-nonzero", "decode.tool-failed" },
+        { "access violation", ToolEnd.Exited, unchecked((int)0xC0000005), false, "tool-crashed", "decode.tool-failed" },
+        { "exit 0 without the end", ToolEnd.Exited, 0, false, "end-not-reported", null }
+    };
+
+    [Theory]
+    [MemberData(nameof(DecodeFailures))]
+    public void A_decode_run_that_does_not_finish_degrades_coverage_with_its_reason(string name, ToolEnd end, int? exitCode, bool reachedEnd, string reason, string? rule)
+    {
+        Assert.NotEmpty(name);
+        var failed = new DecodeOutcome(ExternalFakes.Run("ffmpeg.exe", end, exitCode, "[h264 @ 0000] [fatal] it went wrong")) { ReachedEnd = reachedEnd, Frames = 12 };
+        var decoder = new FakeDecoder { Answer = r => r.StreamIndex == 0 ? failed : ExternalFakes.Clean() };
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = Prober(), Decoder = decoder });
+
+        var entry = DecodeEntry(result, 1);
+        Assert.Equal((CoverageState.Partial, reason, true), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Contains("the rest of the stream was not decoded", entry.Detail);
+        Assert.Contains("12 frame(s) output", entry.Detail);
+        Assert.DoesNotContain("not proof", entry.Detail);
+        string[] expected = rule is null ? [] : [rule];
+        Assert.Equal(expected, Rules(result));
+        if (rule is not null)
+        {
+            var finding = Assert.Single(result.Findings.Items);
+            Assert.Equal(EntityKey.Track(1), finding.Subject);
+            Assert.Contains(finding.Evidence!, e => e.Name == "stderr" && e.Value.Contains("it went wrong"));
+            if (end == ToolEnd.Exited) Assert.Contains(finding.Evidence!, e => e.Name == "exit-code");
+        }
+        // The other track is unaffected and the analysis is not cancelled.
+        Assert.Equal(CoverageState.Complete, DecodeEntry(result, 2).State);
+        Assert.False(result.Cancelled);
+        Assert.False(result.Decodes[0].Finished);
+    }
+
+    [Fact]
+    public void A_crash_is_named_with_its_exception_status()
+    {
+        var crashed = new DecodeOutcome(ExternalFakes.Run("ffmpeg.exe", ToolEnd.Exited, unchecked((int)0xC0000005)));
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = Prober(), Decoder = new FakeDecoder { Answer = _ => crashed } });
+        Assert.Contains("FFmpeg crashed (exit code 0xC0000005) while decoding video track 1", DecodeEntry(result, 1).Detail);
+        Assert.Contains(result.Findings.Items[0].Evidence!, e => e is { Name: "end", Value: "crashed" });
+    }
+
+    [Fact]
+    public void Cancellation_during_a_decode_stops_the_remaining_runs()
+    {
+        using var cancel = new CancellationTokenSource();
+        var decoder = new FakeDecoder
+        {
+            Answer = _ =>
+            {
+                cancel.Cancel();
+                return new DecodeOutcome(ExternalFakes.Run("ffmpeg.exe", ToolEnd.Cancelled));
+            }
+        };
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = Prober(), Decoder = decoder }, budget: AnalysisBudget.Unlimited(cancel.Token));
+
+        Assert.True(result.Cancelled);
+        Assert.Single(decoder.Requests);
+        Assert.Equal((CoverageState.Partial, "cancelled"), (DecodeEntry(result, 1).State, DecodeEntry(result, 1).Reason));
+        Assert.Equal((CoverageState.Skipped, "cancelled", true), (DecodeEntry(result, 2).State, DecodeEntry(result, 2).Reason, DecodeEntry(result, 2).Degrades));
+        Assert.Empty(result.Findings.Items);
+    }
+
+    [Fact]
+    public void A_cancelled_analysis_starts_no_tool()
+    {
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        var prober = Prober();
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Decode = DecodeMode.Full, Prober = prober, Decoder = decoder }, budget: AnalysisBudget.Unlimited(cancel.Token));
+
+        Assert.Empty(prober.Requests);
+        Assert.Empty(decoder.Requests);
+        Assert.True(result.Cancelled);
+        Assert.Equal(["cancelled", "cancelled", "cancelled"], result.Coverage.Select(c => c.Reason));
+        Assert.All(result.Coverage, c => Assert.Equal(CoverageState.Skipped, c.State));
+
+        var notRun = ExternalStage.NotRun(new ExternalToolsPlan { Probe = ProbeMode.Packets, Decode = DecodeMode.Sampled, Prober = prober, Decoder = decoder }, "cancelled");
+        Assert.Equal([("probe", "streams"), ("probe", "packets"), ("decode", "decode")], notRun.Coverage.Select(c => (c.Stage, c.Scope)));
+        Assert.All(notRun.Coverage, c => Assert.True(c.Degrades));
+        Assert.Equal(2, notRun.Tools.Count);
+    }
+
+    [Fact]
+    public void An_exhausted_time_budget_starts_no_tool_and_a_short_one_bounds_each_run()
+    {
+        var prober = Prober();
+        var spent = new AnalysisBudget(TimeSpan.Zero, long.MaxValue, long.MaxValue, default);
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = prober, Decoder = new FakeDecoder() }, budget: spent);
+        Assert.Empty(prober.Requests);
+        Assert.Equal((CoverageState.Skipped, "time-budget"), (Entry(result, "probe", "streams").State, Entry(result, "probe", "streams").Reason));
+        Assert.Equal("streams-unavailable", DecodeEntry(result, 0).Reason);
+
+        // With a minute left, no run is given the ten minutes the plan would allow, and a run stopped at that shorter
+        // limit is reported against the analysis budget, not against the tool limit.
+        var decoder = new FakeDecoder { Answer = _ => new DecodeOutcome(ExternalFakes.Run("ffmpeg.exe", ToolEnd.TimedOut)) };
+        var minute = new AnalysisBudget(TimeSpan.FromMinutes(1), long.MaxValue, long.MaxValue, default);
+        var bounded = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = prober, Decoder = decoder }, budget: minute);
+        Assert.All(decoder.Requests, r => Assert.InRange(r.Timeout, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1)));
+        Assert.All(prober.Requests, r => Assert.InRange(r.Timeout, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1)));
+        Assert.Equal("time-budget", DecodeEntry(bounded, 1).Reason);
+    }
+
+    [Fact]
+    public void A_track_is_decoded_only_when_the_recorded_build_can_decode_its_codec()
+    {
+        var decoder = new FakeDecoder { Can = codec => codec == "aac" ? false : null };
+        var result = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = Prober(), Decoder = decoder });
+
+        // "aac" is listed as not decodable; for "h264" the build did not say, so the run is attempted rather than assumed away.
+        Assert.Equal([0], decoder.Requests.Select(r => r.StreamIndex));
+        Assert.Equal(CoverageState.Complete, DecodeEntry(result, 1).State);
+        Assert.Equal((CoverageState.Skipped, "decoder-unavailable", true), (DecodeEntry(result, 2).State, DecodeEntry(result, 2).Reason, DecodeEntry(result, 2).Degrades));
+        Assert.Contains("lists no decoder for 'aac'", DecodeEntry(result, 2).Detail);
+
+        var prober = Prober();
+        prober.Streams = [prober.Streams[0] with { CodecName = null }, prober.Streams[1] with { CodecName = "unknown" }];
+        var unnamed = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = prober, Decoder = new FakeDecoder() });
+        Assert.All(new[] { 1, 2 }, track => Assert.Equal("decoder-unavailable", DecodeEntry(unnamed, track).Reason));
+        Assert.Contains("does not identify its codec", DecodeEntry(unnamed, 1).Detail);
+    }
+
+    // ---- tools that cannot be used ----
+
+    [Fact]
+    public void A_tool_that_is_missing_or_is_not_the_pinned_build_runs_nothing_and_says_why()
+    {
+        var mismatch = new FakeProber { Availability = ExternalFakes.Missing("ffprobe", "tool-identity-mismatch", "The executable's SHA-256 is aa, not the pinned bb.") };
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Decode = DecodeMode.Full, Prober = mismatch, Decoder = decoder });
+
+        Assert.Empty(mismatch.Requests);
+        Assert.Empty(decoder.Requests);
+        Assert.Empty(result.Findings.Items);
+        var streams = Entry(result, "probe", "streams");
+        Assert.Equal((CoverageState.Skipped, "tool-identity-mismatch", true), (streams.State, streams.Reason, streams.Degrades));
+        Assert.Contains("not the pinned bb", streams.Detail);
+        Assert.Contains("The check did not run.", streams.Detail);
+        Assert.Equal((CoverageState.Skipped, "streams-unavailable", true), (Entry(result, "probe", "packets").State, Entry(result, "probe", "packets").Reason, Entry(result, "probe", "packets").Degrades));
+        Assert.Equal((CoverageState.Skipped, "streams-unavailable"), (DecodeEntry(result, 0).State, DecodeEntry(result, 0).Reason));
+        Assert.False(result.Tools[0].Available);
+
+        var noDecoder = Run(new ExternalToolsPlan { Decode = DecodeMode.Full, Prober = Prober(), Decoder = new FakeDecoder { Availability = ExternalFakes.Missing("ffmpeg", "tool-not-found") } });
+        Assert.Equal((CoverageState.Skipped, "tool-not-found", true), (DecodeEntry(noDecoder, 0).State, DecodeEntry(noDecoder, 0).Reason, DecodeEntry(noDecoder, 0).Degrades));
+        Assert.Equal(CoverageState.Complete, Entry(noDecoder, "probe", "streams").State);
+
+        var unconfigured = Run(new ExternalToolsPlan { Probe = ProbeMode.Streams, Decode = DecodeMode.Sampled });
+        Assert.Equal("tool-not-configured", Entry(unconfigured, "probe", "streams").Reason);
+        Assert.Equal("tool-not-configured", DecodeEntry(unconfigured, 0).Reason);
+        Assert.All(unconfigured.Coverage, c => Assert.True(c.Degrades));
+    }
+
+    public static TheoryData<ToolEnd, int?, string, bool> ProbeFailures() => new()
+    {
+        { ToolEnd.Exited, 1, "tool-exit-nonzero", true },
+        { ToolEnd.Exited, unchecked((int)0xC00000FD), "tool-crashed", true },
+        { ToolEnd.Stalled, null, "tool-stalled", true },
+        { ToolEnd.TimedOut, null, "tool-timeout", false },
+        { ToolEnd.OutputLimit, null, "tool-output-limit", false },
+        { ToolEnd.StartFailed, null, "tool-start-failed", false }
+    };
+
+    [Theory]
+    [MemberData(nameof(ProbeFailures))]
+    public void A_failed_stream_listing_is_not_used_for_matching_or_decoding(ToolEnd end, int? exitCode, string reason, bool finding)
+    {
+        var prober = new FakeProber
+        {
+            Streams = ExternalFakes.StreamsOf(Fixture),
+            StreamsRun = ExternalFakes.Run("ffprobe.exe", end, exitCode, "moov atom not found")
+        };
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Decode = DecodeMode.Full, Prober = prober, Decoder = decoder });
+
+        Assert.Single(prober.Requests);
+        Assert.Empty(decoder.Requests);
+        Assert.Equal((CoverageState.Partial, reason, true), (Entry(result, "probe", "streams").State, Entry(result, "probe", "streams").Reason, Entry(result, "probe", "streams").Degrades));
+        Assert.Equal("streams-unavailable", Entry(result, "probe", "packets").Reason);
+        Assert.Equal("streams-unavailable", DecodeEntry(result, 0).Reason);
+        string[] expected = finding ? ["probe.tool-failed"] : [];
+        Assert.Equal(expected, Rules(result));
+        if (finding) Assert.Contains("moov atom not found", result.Findings.Items[0].Message);
+    }
+
+    [Fact]
+    public void A_packet_run_that_fails_leaves_lower_bounds_and_compares_nothing()
+    {
+        var prober = Prober();
+        var failing = new FakeProber
+        {
+            Streams = prober.Streams,
+            Packets = prober.Packets.Take(10).ToList(),
+            PacketsRun = ExternalFakes.Run("ffprobe.exe", ToolEnd.Exited, 1, "Invalid data found when processing input")
+        };
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Prober = failing });
+
+        Assert.Equal((CoverageState.Partial, "tool-exit-nonzero", true), (Entry(result, "probe", "packets").State, Entry(result, "probe", "packets").Reason, Entry(result, "probe", "packets").Degrades));
+        Assert.Contains("the counts are lower bounds", Entry(result, "probe", "packets").Detail);
+        Assert.Equal(["probe.tool-failed"], Rules(result));
+        foreach (var track in new[] { 1, 2 })
+            Assert.Equal((CoverageState.Skipped, "probe-incomplete"), (Entry(result, "probe", "packet-cross-check", track).State, Entry(result, "probe", "packet-cross-check", track).Reason));
+    }
+
+    [Fact]
+    public void Messages_of_a_probe_that_exits_cleanly_are_reported_without_failing_it()
+    {
+        var prober = new FakeProber
+        {
+            Streams = ExternalFakes.StreamsOf(Fixture),
+            StreamsRun = ExternalFakes.Run("ffprobe.exe", ToolEnd.Exited, 0, "[mov,mp4,m4a,3gp,3g2,mj2 @ 0000] stream 0, timescale not set")
+        };
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Streams, Prober = prober });
+        Assert.Equal(CoverageState.Complete, Entry(result, "probe", "streams").State);
+        var finding = Assert.Single(result.Findings.Items);
+        Assert.Equal("probe.error-messages", finding.RuleId);
+        Assert.Contains("timescale not set", finding.Message);
+    }
+
+    // ---- stream association ----
+
+    [Fact]
+    public void Streams_are_matched_to_tracks_by_unique_track_id_only()
+    {
+        var matched = Run(new ExternalToolsPlan { Probe = ProbeMode.Streams, Prober = Prober() });
+        Assert.Empty(matched.Findings.Items);
+        Assert.Equal([(1, "track-id"), (2, "track-id")], matched.Streams.Select(s => (s.Track, s.Association)));
+        Assert.Contains("2 matched to a track by track ID", Entry(matched, "probe", "streams").Detail);
+        Assert.Contains("the tool's observations, not facts of the file", Entry(matched, "probe", "streams").Detail);
+
+        var streams = ExternalFakes.StreamsOf(Fixture);
+        (ProbeStream[] Streams, string[] Associations)[] cases =
+        [
+            // No id printed: the stream order is not taken as the track order.
+            ([streams[0] with { Id = null }, streams[1]], ["id-not-reported", "track-id"]),
+            ([streams[0] with { Id = "video" }, streams[1]], ["id-not-reported", "track-id"]),
+            // An id no track header declares.
+            ([streams[0] with { Id = "0x63" }, streams[1]], ["no-track-with-id", "track-id"]),
+            // Two streams claim the same track: neither is attached.
+            ([streams[0], streams[1] with { Id = streams[0].Id }], ["ambiguous-id", "ambiguous-id"])
+        ];
+        foreach (var (reported, associations) in cases)
+        {
+            var decoder = new FakeDecoder();
+            var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Decode = DecodeMode.Full, Prober = new FakeProber { Streams = [.. reported], Packets = ExternalFakes.PacketsOf(Fixture) }, Decoder = decoder });
+            Assert.Equal(associations, result.Streams.Select(s => s.Association));
+            Assert.Equal(["probe.stream-unassociated"], Rules(result));
+            var unmatched = result.Streams.Where(s => s.Track == 0).Select(s => s.Stream.Index).ToArray();
+            // Each unmatched stream and each track left without a stream is named; none is compared or decoded.
+            Assert.Equal(unmatched.Length * 2, result.Findings.Items.Count);
+            foreach (var index in unmatched)
+            {
+                var track = index + 1;
+                Assert.Equal((CoverageState.Skipped, "stream-unassociated", true), (DecodeEntry(result, track).State, DecodeEntry(result, track).Reason, DecodeEntry(result, track).Degrades));
+                Assert.DoesNotContain(result.Coverage, c => c.Scope == "packet-cross-check" && c.Track == track);
+                Assert.DoesNotContain(decoder.Requests, r => r.StreamIndex == index);
+            }
+            Assert.Equal(2 - unmatched.Length, decoder.Requests.Count);
+        }
+    }
+
+    // ---- packet cross-check ----
+
+    [Fact]
+    public void Packets_that_agree_with_the_sample_tables_are_complete_coverage_without_findings()
+    {
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Prober = Prober() });
+        Assert.Empty(result.Findings.Items);
+        Assert.Equal(CoverageState.Complete, Entry(result, "probe", "packets").State);
+        foreach (var track in Fixture.Index.Tracks)
+        {
+            var entry = Entry(result, "probe", "packet-cross-check", track.Track.Ordinal);
+            Assert.Equal((CoverageState.Complete, false), (entry.State, entry.Degrades));
+            Assert.Contains("Timestamps were not compared.", entry.Detail);
+            var packets = result.Streams[track.Track.Ordinal - 1].Packets!;
+            Assert.Equal((track.Index.Count, track.Index.Count, 0L, -1L, 0L), (packets.Count, packets.Compared, packets.Mismatched, packets.FirstMismatch, packets.NotJudged));
+        }
+    }
+
+    [Fact]
+    public void A_packet_at_another_offset_or_size_is_reported_at_its_sample()
+    {
+        var prober = Prober();
+        var video = Fixture.Index.Tracks[0].Index;
+        var at = prober.Packets.FindIndex(p => p.StreamIndex == 0) + 7;
+        prober.Packets[at] = prober.Packets[at] with { Position = prober.Packets[at].Position + 1 };
+        prober.Packets[at + 3] = prober.Packets[at + 3] with { Size = prober.Packets[at + 3].Size - 1 };
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Prober = prober });
+
+        var finding = Assert.Single(result.Findings.Items);
+        Assert.Equal(("probe.packet-layout-mismatch", EntityKey.Sample(1, 8), video.Offset(7)), (finding.RuleId, finding.Subject, finding.Offset!.Value));
+        Assert.Contains($"2 of {video.Count} packet(s)", finding.Message);
+        Assert.Equal(CoverageState.Complete, Entry(result, "probe", "packet-cross-check", 1).State);
+        Assert.Equal(CoverageState.Complete, Entry(result, "probe", "packet-cross-check", 2).State);
+    }
+
+    [Fact]
+    public void A_different_packet_count_is_reported_and_positions_are_then_not_compared()
+    {
+        var prober = Prober();
+        // Drop one audio packet and shift what follows: without the count check every later packet would "mismatch".
+        prober.Packets.RemoveAt(prober.Packets.FindIndex(p => p.StreamIndex == 1) + 2);
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Prober = prober });
+
+        var finding = Assert.Single(result.Findings.Items);
+        Assert.Equal(("probe.packet-count-mismatch", Severity.Info, EntityKey.Track(2)), (finding.RuleId, finding.Severity, finding.Subject));
+        Assert.Contains("Positions are not compared.", finding.Message);
+        Assert.Equal((CoverageState.Partial, "packet-count-differs", false), (Entry(result, "probe", "packet-cross-check", 2).State, Entry(result, "probe", "packet-cross-check", 2).Reason, Entry(result, "probe", "packet-cross-check", 2).Degrades));
+        Assert.Equal(CoverageState.Complete, Entry(result, "probe", "packet-cross-check", 1).State);
+    }
+
+    [Fact]
+    public void A_packet_without_a_printed_position_or_size_is_not_judged()
+    {
+        var prober = Prober();
+        var first = prober.Packets.FindIndex(p => p.StreamIndex == 0);
+        prober.Packets[first] = prober.Packets[first] with { Position = null };
+        prober.Packets[first + 1] = prober.Packets[first + 1] with { Size = null };
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Prober = prober });
+
+        // A missing value is neither a zero nor a mismatch: the two packets are counted as not judged.
+        Assert.Empty(result.Findings.Items);
+        var entry = Entry(result, "probe", "packet-cross-check", 1);
+        Assert.Equal((CoverageState.Partial, "packets-not-judged", false), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Contains("2 packet(s) were not judged", entry.Detail);
+        Assert.Equal(2, result.Streams[0].Packets!.NotJudged);
+        Assert.Equal(CoverageState.Complete, Entry(result, "probe", "packet-cross-check", 2).State);
+    }
+
+    [Fact]
+    public void The_packet_limit_stops_the_probe_and_no_count_is_compared()
+    {
+        var prober = Prober();
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Prober = prober }, maxPackets: 25);
+
+        Assert.Equal(25, prober.Requests[1].MaxPackets);
+        Assert.Empty(result.Findings.Items);
+        var packets = Entry(result, "probe", "packets");
+        Assert.Equal((CoverageState.Partial, "packet-limit", true), (packets.State, packets.Reason, packets.Degrades));
+        Assert.Contains("stopped after 25 packet(s)", packets.Detail);
+        Assert.Equal(25, result.Streams.Sum(s => s.Packets!.Count));
+        Assert.All(new[] { 1, 2 }, track => Assert.Equal("probe-incomplete", Entry(result, "probe", "packet-cross-check", track).Reason));
+    }
+
+    [Fact]
+    public void Packets_are_not_lined_up_with_a_track_whose_samples_are_not_all_indexed()
+    {
+        var capped = TestPipeline.Run(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "avc_aac_bframes.mp4")), limits: new IndexLimits(MaxSamplesPerTrack: 20));
+        Assert.All(capped.Index.Tracks, t => Assert.True(t.Index.Count < t.Index.DeclaredCount));
+        // The tool delivers every packet of the file; the index holds the first twenty samples of each track.
+        var prober = new FakeProber { Streams = ExternalFakes.StreamsOf(capped), Packets = ExternalFakes.PacketsOf(Fixture) };
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Prober = prober }, capped);
+
+        // The larger packet count is not a finding: the index, not the file, is short.
+        Assert.Empty(result.Findings.Items);
+        foreach (var track in new[] { 1, 2 })
+        {
+            var entry = Entry(result, "probe", "packet-cross-check", track);
+            Assert.Equal((CoverageState.Skipped, "native-index-incomplete", false), (entry.State, entry.Reason, entry.Degrades));
+            Assert.Equal(0, result.Streams[track - 1].Packets!.Compared);
+        }
+    }
+
+    // ---- plan ----
+
+    [Fact]
+    public void A_plan_outside_its_bounds_is_rejected_before_any_tool_runs()
+    {
+        var prober = Prober();
+        ExternalToolsPlan[] bad =
+        [
+            new() { Probe = (ProbeMode)9, Prober = prober },
+            new() { Decode = (DecodeMode)9, Prober = prober },
+            new() { Decode = DecodeMode.Sampled, SampleWindows = 0, Prober = prober },
+            new() { Decode = DecodeMode.Sampled, SampleWindows = 65, Prober = prober },
+            new() { Decode = DecodeMode.Sampled, SampleWindowSeconds = double.NaN, Prober = prober },
+            new() { Decode = DecodeMode.Sampled, SampleWindowSeconds = 0.01, Prober = prober },
+            new() { Probe = ProbeMode.Streams, ToolTimeout = TimeSpan.Zero, Prober = prober },
+            new() { Probe = ProbeMode.Streams, StallTimeout = TimeSpan.FromHours(2), Prober = prober }
+        ];
+        foreach (var plan in bad) Assert.Throws<ArgumentException>(() => Run(plan));
+        Assert.Empty(prober.Requests);
+    }
+
+    [Fact]
+    public void Every_run_is_recorded_with_its_purpose_in_the_order_it_happened()
+    {
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Decode = DecodeMode.Full, Prober = Prober(), Decoder = new FakeDecoder() });
+        Assert.Equal([("probe-streams", 0), ("probe-packets", 0), ("decode", 1), ("decode", 2)], result.Runs.Select(r => (r.Purpose, r.Track)));
+        Assert.Equal([2, 3], result.Decodes.Select(d => d.RunIndex));
+        Assert.Equal(["ffprobe", "ffmpeg"], result.Tools.Select(t => t.Role));
+        Assert.All(result.Tools, t => Assert.Equal(ExternalFakes.Sha, t.Identity!.Sha256));
+    }
+}

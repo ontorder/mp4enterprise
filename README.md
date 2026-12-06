@@ -3,18 +3,26 @@
 Planning a local, evidence-first MP4 inspection, validation, and best-effort
 recovery workstation for streaming operators.
 
-**Status: phase 3 (S08) adds self-contained fragmented-MP4 sample inspection to the phase 2
+**Status: phase 3 adds self-contained fragmented-MP4 sample inspection (S08) and
+optional FFprobe observations and bounded FFmpeg decode validation (S09) to the phase 2
 read-only sample/header inspector; recovery remains planned.**
 C# / WinForms is backed by an isolated windowless worker, also usable through
 structured job files. No FFmpeg, native decoder or embedded public .NET API is
-required for this increment.
+required: the external checks are off unless a job asks for them and names the
+executables, and no FFmpeg binary ships with or is downloaded by this application.
 
 The inspector maps classic MP4 sample tables and the track runs of self-contained
 fragmented files (ftyp + moov/mvex + moof/mdat in one file), checks sample locations
 and exact timing, inspects AVC NAL/parameter/slice headers and AAC configuration, and
 compares container/bitstream color declarations. Virtual Media, GOP, Boxes and Findings
-views share field explanations and evidence links. It does **not** decode frames,
-inspect actual pixel range, prove playback, join a media segment with a separate
+views share field explanations and evidence links. By itself it does **not** decode
+frames. On request it runs a named FFprobe build to list streams and packets (compared
+with the native sample index by offset and size) and a named FFmpeg build to decode
+tracks in full or in sample windows, and reports what those tools said as observations
+of those builds. **A decode that reports no errors is not proof that a file is
+undamaged**: decoders conceal some damage and accept other damage silently, and a
+sampled decode says nothing about what lies outside its windows. The inspector does
+not inspect actual pixel range, prove playback, join a media segment with a separate
 initialization segment, or repair files.
 
 ## Build and run
@@ -68,6 +76,59 @@ Unknown/duplicate fields, unsupported
 versions and invalid limits are rejected. Producer hints and recovery settings
 in the design documents are **not implemented**. Use normal absolute local
 drive-letter paths; UNC/device paths and alternate streams are rejected.
+
+### External checks (S09, optional)
+
+`examples\inspect-request-external.json` adds the optional `externalTools` member.
+The schema stays 2: the member and the `externalTools` section of the result are
+additions, and a request without the member behaves exactly as before.
+
+| Field | Meaning |
+|---|---|
+| `ffprobe.path`, `ffmpeg.path` | Absolute local paths of the executables. Nothing is searched for on `PATH` or anywhere else. |
+| `ffprobe.sha256`, `ffmpeg.sha256` | Optional pin. An executable whose bytes hash differently is not run (`tool-identity-mismatch`). |
+| `probe` | `off` (default), `streams`, or `packets` (streams plus every packet, compared with the sample index). |
+| `decode` | `off` (default), `sampled`, or `full`. Needs both executables: FFprobe matches tracks to streams. |
+| `sampleWindows`, `sampleWindowSeconds` | Sampled decode: windows per track (default 5, 1-64) and their length in seconds (default 2, 1-600), spread from the start to the end of the stream. |
+| `toolTimeoutSeconds`, `stallSeconds` | Longest single tool run (default 600) and longest time without progress (default 30). The job's `limits.timeoutSeconds` also applies. |
+
+What the result records and how to read it:
+
+- **Tool identity.** Each executable is hashed (SHA-256), asked for its version
+  banner, build configuration and library versions and, for FFmpeg, its decodable
+  codecs, and is held open against replacement while the job runs. A missing file,
+  a different program or a pin mismatch leaves the tool unavailable with a reason;
+  the checks that need it are reported as skipped, degrading coverage.
+- **Every run.** Purpose, exact argument list, how it ended (`Exited`, `TimedOut`,
+  `Stalled`, `Cancelled`, `OutputLimit`, `StartFailed`), exit code, duration, output
+  byte counts and the first stderr lines. An exit code of zero is one observation
+  about the run, not a verdict about the media.
+- **Streams and packets.** A stream is matched to a track only by a track ID that
+  exactly one stream and one track carry; anything else stays unmatched and is
+  neither compared nor decoded (`probe.stream-unassociated`). Packets are compared
+  with the sample of the same number by file offset and size, with edit lists
+  ignored and only when every sample of the track is indexed; a different count is
+  reported instead of a cascade of shifted mismatches. A value the tool did not
+  print, or a sample whose sample entry the file does not declare, is not judged.
+  Timestamps are not compared.
+- **Decode.** FFmpeg decodes one stream at a time into its null output with its
+  default error concealment. Lines at error or warning level and concealment
+  notices become findings (`decode.error-messages`, `decode.warning-messages`,
+  `decode.concealment-reported`); messages of the discarding output stage are
+  counted separately and are not findings. In a window that starts inside the
+  stream, error lines are reported as warnings because some stem from starting there.
+- **Coverage, not verdicts.** A full decode that finished is `Complete` coverage
+  whose text ends "This is not proof that the data is undamaged." A sampled decode
+  is `Partial` with reason `sampled` (not degrading: it did what was asked) and
+  says that everything outside the windows was not decoded. A run that timed out,
+  stalled, crashed, exited non-zero, was cancelled or exited without reporting the
+  end of the stream is degrading partial coverage with that reason. There is no
+  "passed" field anywhere in the result.
+
+In the GUI, **External checks** (off by default, chosen per session) selects the
+mode for the next file opened; **FFmpeg folder...** names the folder holding
+`ffprobe.exe` and `ffmpeg.exe`. Results appear in the file's details under
+"External tools" and "Not checked".
 
 | Exit | Meaning |
 |---|---|
@@ -142,6 +203,25 @@ is not implemented; logs can contain local paths and should be handled according
   Not covered: sample groups/sync from traf
   sbgp/sgpd, sidx/mfra cross-checks, encryption (senc/saiz/saio), `imda`/external
   data references, and fragment-aware writer or comparison work.
+- External tools (S09) run only when requested, after the native analysis, one
+  process at a time, directly from the given path with an argument list (no shell),
+  stdin closed, a scrubbed FFmpeg environment (`FFREPORT` removed), the working
+  directory set to the tool's folder and the input passed as `file:<path>` with
+  `-f mov -protocol_whitelist file`, so a reference inside the file cannot send the
+  tool to another protocol. Stdout and stderr are drained concurrently into bounded
+  lines (16 MiB of stderr per run, 1-4 KiB per line, 40 kept stderr lines, 64
+  distinct message wordings per decode run; counts stay exact). FFprobe output is
+  consumed record by record and nothing is kept per packet; the packet run stops at
+  `limits.maxSamplesPerFile` packets. Each process lives in a kill-on-close job and
+  is terminated with its children at the tool time limit, at the job's remaining
+  time, after `stallSeconds` without progress (a repeated progress block is a
+  heartbeat, not progress), when it floods a pipe, or on cancellation. At most 256
+  streams are kept and 256 decode runs started per job. This is containment of a
+  misbehaving tool, not a security sandbox: the tool runs with the worker's rights.
+  Not covered: hardware decoders, decoded-pixel or audio-level checks, frame hashes,
+  timestamp comparison, codecs the given build cannot decode
+  (`decoder-unavailable`), and media segments without their initialization segment
+  (FFprobe fails on them and the probe is reported as failed).
 - Results publish once at completion/cancellation. The virtual GUI fetches
   100-row pages with an eight-page cache; there is no disk-backed sample index.
 - IPC is a current-user, local-only, 1 MiB framed named pipe with schema-2
@@ -157,13 +237,24 @@ is not implemented; logs can contain local paths and should be handled according
 - `Core` holds shared vocabulary; `Engine` owns parsing/indexing/assessment and
   exposes DTOs only through its worker-facing facade; `Contracts` defines
   wire messages; `Hosting` holds shared pipe/log/process/file support;
-  `Worker` hosts processing; `WinForms` does not reference the engine.
+  `Adapters.FFmpeg` implements the engine's probe/decode ports (the engine knows
+  no FFmpeg option or output format) and owns the tool processes;
+  `Worker` hosts processing and composes the adapter; `WinForms` does not
+  reference the engine or the adapter.
 
 Tests use generated fixtures, including an 8+ GiB **sparse** file, malformed
 headers, hand-written and builder-generated fragments cross-checked against an
 independent trun reader and the ffprobe packets of `avc_fragmented.mp4`,
 limits/cancellation, strict JSON, file/hard-link overwrite protection,
 actual worker batch/IPC/lifecycle execution and a desktop rendering regression.
+The external-tool boundary is tested without FFmpeg: in-memory probe/decode
+backends drive every coverage and finding path of the engine, and a scripted
+stand-in executable (`tests\FakeMediaTool`, copied as `ffprobe.exe`/`ffmpeg.exe`)
+hangs, stalls, floods, crashes, exits non-zero, spawns children and impersonates
+another program on demand. When a real build is present at
+`artifacts\tools\ffmpeg\bin` (or in `MP4ENTERPRISE_FFMPEG_BIN`), the
+`Category=RealFfmpeg` tests additionally compare every committed fixture with it
+packet for packet and decode it; without one they are reported as skipped.
 The desktop test requires an interactive Windows desktop; use
 `--filter "Category!=Desktop"` for worker-only environments.
 Fixtures, including intentionally missing paths, belong under a dedicated

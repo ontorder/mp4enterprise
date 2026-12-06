@@ -4,12 +4,13 @@ Status: dependency backlog after initial research and specialist review, not a
 calendar estimate. Phase 2 now implements classic sample indexing/timing,
 field explanations, container/AVC-header/AAC-config checks, color-declaration
 cross-checking and virtual worker-backed inspection. Phase 3 implements S08
-self-contained fragmented-MP4 sample inspection. See README for the exact
-scope, schema-2 process contract and bounds; later recovery/decoding slices remain planned.
+self-contained fragmented-MP4 sample inspection and S09 optional FFprobe
+observations with bounded FFmpeg decode validation. See README for the exact
+scope, schema-2 process contract and bounds; later recovery and frame-access slices remain planned.
 S00 has a framework-dependent package and current-host smoke checks, but Windows
 10 22H2 x64 target qualification and RDP/resource measurements remain pending.
-Updated 2026-12-05 for phase-2 implementation, the .NET 11 runtime decision and
-the phase-3 S08 slice.
+Updated 2026-12-06 for phase-2 implementation, the .NET 11 runtime decision and
+the phase-3 S08 and S09 slices.
 
 ## 1. Decisions and stop points
 
@@ -44,8 +45,11 @@ qualification and external decoder coverage). Phase 3 adds the S08 subset:
 fragment runs are appended to the same packed per-track index (one index run per
 trun), so the S04-S07/S10 checks apply to them unchanged. It uses
 a single published result revision and virtual page queries. Shared technical
-logging/pipe/process/export helpers live in `Hosting`; optional tool adapters
-have not been created. Runtime behavior and current deviations are in README.
+logging/pipe/process/export helpers live in `Hosting`. S09 adds the first
+optional tool adapter, `Mp4Enterprise.Adapters.FFmpeg`, behind probe/decode
+ports owned by the engine's `Features\ExternalTools` slice; the worker composes
+it only when a job names the executables. Runtime behavior and current
+deviations are in README.
 
 Deliver **Open and inspect a file** end to end before a recovery engine:
 read-only stable input -> bounded box observations -> coverage -> WinForms
@@ -273,7 +277,17 @@ under a declared CMAF brand. Still outside S08: joining separate init/media
 segments, traf sample groups, sidx/mfra cross-checks, encrypted fragments and
 `imda`. Qualify both slices on representative uploaded media and resolve the
 Windows/runtime release target before claiming deployment compatibility.
-Isolated decode validation (S09) is the next separate slice and is not silently
-covered by the current header checks. Do not start a repair writer without its
+Isolated decode validation (S09) is implemented as an optional, explicitly
+requested check: recorded tool/build identity (SHA-256, version banner,
+configuration, decodable codecs, optional pin), streamed and bounded output,
+time-limit/stall/flood/crash/cancellation containment in an owned job, stream
+matching by unique track ID only, a packet-by-packet cross-check of FFprobe
+against the native index, and full versus sampled decode coverage. A decode
+without messages is complete coverage that says it is not proof of undamaged
+data; it is never a finding-free "pass". Still outside S09: hardware decoders,
+decoded-pixel/audio-level checks (S22), frame access (S11), timestamp
+comparison with FFprobe, remux ports, and pinning the integration tests to one
+committed FFmpeg build (they run against whichever build is present and are
+skipped without one). The header checks alone still decode nothing. Do not start a repair writer without its
 preservation evaluator, candidate validation and publication gates; fragmented
 writers additionally need fragment-aware comparison (see section 3).

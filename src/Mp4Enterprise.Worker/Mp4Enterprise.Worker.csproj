@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\Mp4Enterprise.Adapters.FFmpeg\Mp4Enterprise.Adapters.FFmpeg.csproj" />
     <ProjectReference Include="..\Mp4Enterprise.Engine\Mp4Enterprise.Engine.csproj" />
     <ProjectReference Include="..\Mp4Enterprise.Hosting\Mp4Enterprise.Hosting.csproj" />
   </ItemGroup>

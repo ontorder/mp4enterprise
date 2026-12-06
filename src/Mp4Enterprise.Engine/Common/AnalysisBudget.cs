@@ -32,6 +32,8 @@ internal sealed class AnalysisBudget
     public long ReadBytes => Interlocked.Read(ref readBytes);
     public long StateBytes => Interlocked.Read(ref stateBytes);
     public bool TimeExpired => Elapsed >= timeout;
+    /// <summary>Wall-clock time left before the analysis runs out of its allowance; never negative.</summary>
+    public TimeSpan Remaining => timeout > Elapsed ? timeout - Elapsed : TimeSpan.Zero;
     public bool ReadExhausted => ReadBytes >= maxReadBytes;
 
     /// <summary>Stable machine-readable reason a budget ran out, or null while all budgets hold.</summary>

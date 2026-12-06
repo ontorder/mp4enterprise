@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Mp4Enterprise.Adapters.FFmpeg/Mp4Enterprise.Adapters.FFmpeg.csproj" />
     <Project Path="src/Mp4Enterprise.Contracts/Mp4Enterprise.Contracts.csproj" />
     <Project Path="src/Mp4Enterprise.Core/Mp4Enterprise.Core.csproj" />
     <Project Path="src/Mp4Enterprise.Engine/Mp4Enterprise.Engine.csproj" />
@@ -8,6 +9,7 @@
     <Project Path="src/Mp4Enterprise.Worker/Mp4Enterprise.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/FakeMediaTool/FakeMediaTool.csproj" />
     <Project Path="tests/Mp4Enterprise.Engine.Tests/Mp4Enterprise.Engine.Tests.csproj" />
     <Project Path="tests/Mp4Enterprise.Tests/Mp4Enterprise.Tests.csproj" />
   </Folder>

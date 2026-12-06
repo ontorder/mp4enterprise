@@ -49,11 +49,51 @@ public sealed record RuleHitsDto(string RuleId, int Track, IReadOnlyList<long> C
     IReadOnlyList<IReadOnlyList<SampleRangeDto>> Ranges, bool RangesTruncated);
 public sealed record ProducerDto(string Kind, string Name, string Value, string? Detail);
 
+/// <summary>An external executable as it was identified before use; <see cref="Available"/> false means the checks that need it did not run.</summary>
+public sealed record ToolDto(string Role, string Path, bool Available, string? Reason, string? Detail, long? Length,
+    string? Sha256, string? VersionLine, string? Version, string? Configuration)
+{
+    public IReadOnlyList<string> Libraries { get; init; } = [];
+    public IReadOnlyList<string> Capabilities { get; init; } = [];
+}
+
+/// <summary>One process run exactly as launched. An exit code of zero is an observation about the run, not about the media.</summary>
+public sealed record ToolRunDto(string Purpose, int Track, string Program, IReadOnlyList<string> Arguments, string End,
+    int? ExitCode, double ElapsedMilliseconds, long StdoutBytes, long StderrBytes, long StderrLines,
+    IReadOnlyList<string> Stderr, string? Detail);
+
+public sealed record ProbePacketsDto(long Count, long Bytes, long Key, long FlaggedCorrupt, long Compared, long Mismatched,
+    long? FirstMismatchSample, long NotJudged);
+
+/// <summary>A stream as FFprobe reported it. Null values were not printed by the tool. Track is 0 when no single track matches.</summary>
+public sealed record ProbeStreamDto(int Index, string? Id, string? CodecType, string? CodecName, string? Profile,
+    int? Width, int? Height, string? PixelFormat, int? SampleRate, int? Channels, string? TimeBase, long? StartPts,
+    long? DurationTs, long? Frames, int Track, string Association)
+{
+    public ProbePacketsDto? Packets { get; init; }
+}
+
+public sealed record DecodeMessageDto(string Kind, string Level, string Component, string Text, string Example, long Count, bool OutputSide);
+
+/// <summary>
+/// What one decode run reported. StartSeconds is null for a run over the whole stream. There is no "passed" value:
+/// a run without messages only shows that this build accepted the data.
+/// </summary>
+public sealed record DecodeRunDto(int Track, int StreamIndex, double? StartSeconds, double? DurationSeconds, int Run,
+    bool ReachedEnd, long? Frames, long? OutTimeMicroseconds, long Errors, long Warnings, long Concealment,
+    long OutputSideLines, long OtherLines, long LinesNotListed, IReadOnlyList<DecodeMessageDto> Messages);
+
+/// <summary>Observations of external tools, kept apart from the native analysis. Caveat applies to every decode run listed.</summary>
+public sealed record ExternalToolsDto(ProbeMode Probe, DecodeMode Decode, string Caveat, IReadOnlyList<ToolDto> Tools,
+    IReadOnlyList<ToolRunDto> Runs, IReadOnlyList<ProbeStreamDto> Streams, IReadOnlyList<DecodeRunDto> Decodes);
+
 public sealed record InspectionReport(InspectionSummary Summary, InspectionLimits Limits, BitstreamMode Bitstream,
     IReadOnlyList<TrackDto> Tracks, IReadOnlyList<CoverageDto> Coverage, IReadOnlyList<FindingDto> Findings,
     IReadOnlyList<RuleDto> Rules, IReadOnlyList<ProducerDto> Producer)
 {
     public IReadOnlyList<RuleHitsDto> RuleHits { get; init; } = [];
+    /// <summary>Null when no external probe or decode was requested.</summary>
+    public ExternalToolsDto? ExternalTools { get; init; }
 }
 
 public sealed record ProgressDto(string Stage, int Track, string Kind, string Message, double Fraction);

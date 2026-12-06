@@ -27,3 +27,25 @@ public enum BitstreamMode
     /// <summary>Every payload byte of every analyzed track is read and checked.</summary>
     Full
 }
+
+/// <summary>What an external probe (FFprobe) is asked to observe. Its output is an observation of that tool, never a native fact.</summary>
+public enum ProbeMode
+{
+    /// <summary>No external probe runs.</summary>
+    Off,
+    /// <summary>Stream and format facts only.</summary>
+    Streams,
+    /// <summary>Stream facts plus every demuxed packet, compared with the native sample index.</summary>
+    Packets
+}
+
+/// <summary>How much an external decoder (FFmpeg) is asked to decode. No mode can prove that a file is undamaged.</summary>
+public enum DecodeMode
+{
+    /// <summary>Nothing is decoded.</summary>
+    Off,
+    /// <summary>A bounded number of time windows per audio/video track; the rest of the stream is not decoded.</summary>
+    Sampled,
+    /// <summary>Every audio/video track from its first to its last sample.</summary>
+    Full
+}

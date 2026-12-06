@@ -1,6 +1,7 @@
 using System.Globalization;
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
+using Mp4Enterprise.Engine.Features.ExternalTools;
 using Mp4Enterprise.Engine.Features.OpenMedia;
 using Mp4Enterprise.Engine.Fields;
 using Mp4Enterprise.Engine.Navigation;
@@ -65,6 +66,7 @@ internal static class FilePage
         RecordTracks(snapshot, recorder);
         RecordFindings(snapshot, recorder);
         RecordProducer(snapshot, recorder);
+        RecordExternal(snapshot, recorder);
         RecordNotChecked(snapshot, recorder);
 
         var related = DetailsFindings.Collect(snapshot, static _ => true);
@@ -157,6 +159,54 @@ internal static class FilePage
                 recorder.Field(clue.Basis == ClueBasis.Stated ? "producer.stated" : "producer.observed", PageText.Safe(clue.Name), PageText.Safe(clue.Value),
                     clue.Meaning is { Length: > 0 } meaning ? basis + " " + meaning : basis);
             }
+        }
+    }
+
+    /// <summary>What external tools reported, under its own heading: the tool builds, FFprobe's streams and each decode run with what the decoder said.</summary>
+    private static void RecordExternal(MediaSnapshot snapshot, FieldRecorder recorder)
+    {
+        var external = snapshot.External;
+        if (!external.Requested) return;
+        recorder.Section("External tools");
+        recorder.Note("Observations of the tools named here, not facts of the file. They are kept apart from everything above and change none of it.");
+        foreach (var tool in external.Tools)
+        {
+            if (tool.Identity is { } identity)
+                recorder.Field("external.tool", tool.Role, PageText.Safe(identity.Version),
+                    PageText.Safe($"SHA-256 {identity.Sha256}; {Fmt.Dec(identity.Length)} bytes; {identity.Path}" +
+                        (identity.Libraries.Count > 0 ? "; " + string.Join(", ", identity.Libraries.Take(3)) : "")));
+            else
+            {
+                recorder.Field("external.tool", tool.Role, "not usable", PageText.Safe($"{(tool.Reason ?? "tool-unavailable").Replace('-', ' ')}: {tool.Detail ?? tool.Path}"));
+                recorder.Mark(Severity.Warning);
+            }
+        }
+        foreach (var stream in external.Streams)
+        {
+            var s = stream.Stream;
+            var what = string.Join(" ", new[] { s.CodecType, s.CodecName, s.Profile is null ? null : $"({s.Profile})",
+                s.Width is { } w && s.Height is { } h ? $"{Fmt.Dec(w)}x{Fmt.Dec(h)}" : null, s.SampleRate is { } rate ? $"{Fmt.Dec(rate)} Hz" : null }.Where(part => part is not null));
+            var matched = stream.Track > 0 ? $"matched to track {Fmt.Dec(stream.Track)} by track ID {s.Id}" : $"not matched to a track ({stream.Association.Replace('-', ' ')})";
+            var packets = stream.Packets is { } p
+                ? $"; {CellText.Plural(p.Count, "packet")}, {Fmt.Dec(p.Compared)} compared with the samples, {Fmt.Dec(p.Mismatched)} differing"
+                : "";
+            recorder.Field("external.stream", $"FFprobe stream {Fmt.Dec(s.Index)}", PageText.Safe(what.Length == 0 ? "not described" : what), PageText.Safe(matched + packets));
+            if (stream.Packets is { Mismatched: > 0 }) recorder.Mark(Severity.Warning);
+        }
+        if (external.Decodes.Count == 0) return;
+        recorder.Note(ExternalRules.DecodeCaveat);
+        foreach (var decode in external.Decodes)
+        {
+            var o = decode.Outcome;
+            var where = decode.StartSeconds is { } start ? $"window at {Fmt.Num(start)} s ({Fmt.Num(decode.DurationSeconds ?? 0)} s)" : "whole stream";
+            var said = o.Errors + o.Warnings + o.Concealment == 0
+                ? "no errors or warnings reported"
+                : $"{CellText.Plural(o.Errors, "error line")}, {CellText.Plural(o.Warnings, "warning line")}, {Fmt.Dec(o.Concealment)} about concealment";
+            var ran = decode.Finished ? "the tool reached the end of the range" : "the tool did NOT reach the end of the range";
+            var output = o.Frames is { } frames ? $"; {CellText.Plural(frames, "frame")} output" : "";
+            recorder.Field("external.decode", $"Track {Fmt.Dec(decode.Track)} decode, {where}", said, PageText.Safe($"{ran}{output}; not proof that the data is undamaged"));
+            if (o.Errors > 0 && !decode.Seeked) recorder.Mark(Severity.Error);
+            else if (o.Errors + o.Warnings + o.Concealment > 0 || !decode.Finished) recorder.Mark(Severity.Warning);
         }
     }
 

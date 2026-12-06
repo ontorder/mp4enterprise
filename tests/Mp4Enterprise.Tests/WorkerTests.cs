@@ -178,7 +178,7 @@ public sealed class WorkerTests
         }
     }
 
-    private static async Task<(int Exit, string Stdout, string Stderr)> RunBatchAsync(string request)
+    internal static async Task<(int Exit, string Stdout, string Stderr)> RunBatchAsync(string request)
     {
         var start = new ProcessStartInfo(Executable)
         {

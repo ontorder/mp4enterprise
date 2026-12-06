@@ -1,4 +1,5 @@
 using Mp4Enterprise.Contracts;
+using Mp4Enterprise.Core;
 using Mp4Enterprise.Hosting;
 
 namespace Mp4Enterprise.WinForms;
@@ -9,7 +10,10 @@ internal sealed class MainForm : Form
     private readonly Button cancel = new() { Text = "Cancel", Enabled = false, AutoSize = true };
     private readonly Button export = new() { Text = "Export report...", Enabled = false, AutoSize = true };
     private readonly ComboBox view = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Enabled = false };
-    private readonly Label status = new() { AutoSize = true, Text = "Read-only MP4 sample/header analysis. No decoding or repair." };
+    // A button with a menu, not a second combo box: external checks are an explicit choice per session, off by default.
+    private readonly Button external = new() { Text = "External checks: none", AutoSize = true };
+    private readonly ContextMenuStrip externalMenu = new();
+    private readonly Label status = new() { AutoSize = true, Text = "Read-only MP4 sample/header analysis. No repair. Nothing is decoded unless an external check is selected." };
     private readonly Label logs = new() { AutoSize = true };
     private readonly ListView outline = new() { Dock = DockStyle.Fill, View = View.Details, VirtualMode = true, FullRowSelect = true, HideSelection = false };
     private readonly ListView fields = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false };
@@ -34,6 +38,19 @@ internal sealed class MainForm : Form
     private bool polling, closing, changingView;
     private int generation, selectionGeneration;
     private const int PageSize = 100;
+    private int externalMode;
+    private string? ffmpegFolder;
+
+    private static readonly (string Label, ProbeMode Probe, DecodeMode Decode)[] ExternalModes =
+    [
+        ("none", ProbeMode.Off, DecodeMode.Off),
+        ("FFprobe streams", ProbeMode.Streams, DecodeMode.Off),
+        ("FFprobe packets", ProbeMode.Packets, DecodeMode.Off),
+        ("FFprobe packets + sampled FFmpeg decode", ProbeMode.Packets, DecodeMode.Sampled),
+        ("FFprobe packets + full FFmpeg decode", ProbeMode.Packets, DecodeMode.Full)
+    ];
+
+    private static string FfmpegFolderFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Mp4Enterprise", "ffmpeg-folder.txt");
 
     public MainForm(string? initialPath = null)
     {
@@ -45,7 +62,9 @@ internal sealed class MainForm : Form
         view.Items.AddRange(["media", "gop", "boxes", "findings"]);
         view.SelectedIndex = 0;
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6) };
-        toolbar.Controls.AddRange([open, cancel, export, view]);
+        toolbar.Controls.AddRange([open, cancel, export, view, external]);
+        ffmpegFolder = ReadFfmpegFolder();
+        external.Click += (_, _) => ShowExternalMenu();
         var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, Padding = new Padding(6) };
         header.Controls.AddRange([status, logs]);
         foreach (var (name, width) in new[] { ("Hierarchy (double-click to expand)", 300), ("Time", 130), ("Offset", 130), ("Bytes", 110), ("Information", 430) })
@@ -111,6 +130,92 @@ internal sealed class MainForm : Form
         logs.Text = $"GUI log: {path}";
     }
 
+    private void ShowExternalMenu()
+    {
+        externalMenu.Items.Clear();
+        for (var i = 0; i < ExternalModes.Length; i++)
+        {
+            var mode = i;
+            externalMenu.Items.Add(new ToolStripMenuItem(ExternalModes[i].Label, null, (_, _) => SelectExternalMode(mode)) { Checked = i == externalMode });
+        }
+        externalMenu.Items.Add(new ToolStripSeparator());
+        externalMenu.Items.Add(new ToolStripMenuItem("FFmpeg folder...", null, (_, _) => ChooseFfmpegFolder()));
+        externalMenu.Items.Add(new ToolStripMenuItem(ffmpegFolder is null ? "No FFmpeg folder chosen; nothing is searched for" : "Folder: " + ffmpegFolder) { Enabled = false });
+        externalMenu.Items.Add(new ToolStripMenuItem("Applies to the next file you open. A decode without errors is not proof of an undamaged file.") { Enabled = false });
+        externalMenu.Show(external, new Point(0, external.Height));
+    }
+
+    private void SelectExternalMode(int mode)
+    {
+        if (mode != 0 && !HasTools(mode) && (!ChooseFfmpegFolder() || !HasTools(mode)))
+        {
+            MessageBox.Show(this, "That check needs ffprobe.exe" + (ExternalModes[mode].Decode == DecodeMode.Off ? "" : " and ffmpeg.exe") +
+                " in the chosen FFmpeg folder. External checks stay off.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            mode = 0;
+        }
+        externalMode = mode;
+        external.Text = "External checks: " + ExternalModes[mode].Label;
+    }
+
+    private bool HasTools(int mode) => ffmpegFolder is not null && File.Exists(Path.Combine(ffmpegFolder, "ffprobe.exe")) &&
+        (ExternalModes[mode].Decode == DecodeMode.Off || File.Exists(Path.Combine(ffmpegFolder, "ffmpeg.exe")));
+
+    private bool ChooseFfmpegFolder()
+    {
+        using var dialog = new FolderBrowserDialog { Description = "Folder that contains ffprobe.exe and ffmpeg.exe", UseDescriptionForTitle = true, ShowNewFolderButton = false };
+        if (ffmpegFolder is not null) dialog.SelectedPath = ffmpegFolder;
+        if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+        try
+        {
+            // The worker accepts tools on local drive-letter paths only; say so here instead of failing the next analysis.
+            InspectionRequest.RequireAbsolute(Path.Combine(dialog.SelectedPath, "ffprobe.exe"));
+        }
+        catch (ArgumentException exception)
+        {
+            MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
+        ffmpegFolder = dialog.SelectedPath;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FfmpegFolderFile)!);
+            File.WriteAllText(FfmpegFolderFile, ffmpegFolder);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The choice still holds for this session.
+        }
+        return true;
+    }
+
+    private static string? ReadFfmpegFolder()
+    {
+        try
+        {
+            if (!File.Exists(FfmpegFolderFile)) return null;
+            var folder = File.ReadAllText(FfmpegFolderFile).Trim();
+            return folder.Length is > 0 and < 1024 && Path.IsPathFullyQualified(folder) ? folder : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The external checks of the next analysis, or null. Only the two executables of the chosen folder are named; nothing is searched for.</summary>
+    private ExternalToolOptions? ExternalOptions()
+    {
+        var (_, probe, decode) = ExternalModes[externalMode];
+        if (externalMode == 0 || ffmpegFolder is null) return null;
+        return new ExternalToolOptions
+        {
+            Probe = probe,
+            Decode = decode,
+            Ffprobe = new ToolPathOptions { Path = Path.Combine(ffmpegFolder, "ffprobe.exe") },
+            Ffmpeg = decode == DecodeMode.Off ? null : new ToolPathOptions { Path = Path.Combine(ffmpegFolder, "ffmpeg.exe") }
+        };
+    }
+
     private async Task OpenAsync()
     {
         using var dialog = new OpenFileDialog { Filter = "MP4 / MOV files|*.mp4;*.mov;*.m4v;*.m4a|All files|*.*", CheckFileExists = true };
@@ -133,14 +238,16 @@ internal sealed class MainForm : Form
         details = null;
         outlineState = null;
         await LogAsync("open-requested", path);
+        var externalTools = ExternalOptions();
+        if (externalTools is not null) await LogAsync("external-checks-requested", $"probe {externalTools.Probe}, decode {externalTools.Decode}, tools in {ffmpegFolder}");
         var jobId = Guid.NewGuid().ToString("N");
         var logPath = Path.Combine(logFolder, $"{jobId}.jsonl");
         worker = await WorkerClient.StartAsync(Path.Combine(AppContext.BaseDirectory, "worker", "Mp4Enterprise.Worker.exe"), lifetime.Token);
         await worker.SendAsync(Request("open") with
         {
-            Job = new InspectionRequest { JobId = jobId, InputPath = path, Logging = new LogOptions { Path = logPath } }
+            Job = new InspectionRequest { JobId = jobId, InputPath = path, Logging = new LogOptions { Path = logPath }, ExternalTools = externalTools }
         }, lifetime.Token);
-        status.Text = "Analyzing container, timing and compressed headers...";
+        status.Text = "Analyzing container, timing and compressed headers..." + (externalTools is null ? "" : " External checks run after that.");
         logs.Text = $"Worker log: {logPath}";
         cancel.Enabled = true;
         poll.Start();

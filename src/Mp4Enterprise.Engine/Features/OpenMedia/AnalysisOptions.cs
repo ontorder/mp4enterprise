@@ -1,4 +1,5 @@
 using Mp4Enterprise.Core;
+using Mp4Enterprise.Engine.Features.ExternalTools;
 using Mp4Enterprise.Engine.Features.IndexSamples;
 
 namespace Mp4Enterprise.Engine.Features.OpenMedia;
@@ -21,6 +22,8 @@ internal sealed record AnalysisOptions
     /// <summary>A light bitstream scan charges each sample at most 8 KiB, so this bounds how many samples of a long track are visited.</summary>
     public long LightBytesPerTrack { get; init; } = 256L << 20;
     public IndexLimits Index { get; init; } = IndexLimits.Default;
+    /// <summary>External probe and decode checks to run after the native analysis; null runs none.</summary>
+    public ExternalToolsPlan? External { get; init; }
 }
 
 /// <summary>What the file looked like when it was opened. Details re-read bytes on demand, so a file that changed afterwards must be refused rather than described wrongly.</summary>

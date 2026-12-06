@@ -4,6 +4,7 @@ using Mp4Enterprise.Contracts;
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Details;
+using Mp4Enterprise.Engine.Features.ExternalTools;
 using Mp4Enterprise.Engine.Features.IndexSamples;
 using Mp4Enterprise.Engine.Features.OpenMedia;
 using Mp4Enterprise.Engine.Fields;
@@ -31,13 +32,15 @@ public sealed class MediaInspection : IDisposable
         catch { source.Dispose(); throw; }
     }
 
+    /// <param name="external">Optional probe and decode checks by external tools. Their observations are added to the report; they never change a native result.</param>
     public InspectionReport Analyze(InspectionLimits limits, BitstreamMode mode,
-        IProgress<ProgressDto>? progress = null, CancellationToken token = default)
+        IProgress<ProgressDto>? progress = null, CancellationToken token = default, ExternalToolsPlan? external = null)
     {
         if (started) throw new InvalidOperationException("One analysis per source lease.");
         started = true;
         limits.Validate();
         if (!Enum.IsDefined(mode)) throw new ArgumentException("Unsupported bitstream mode.");
+        external?.Validate();
         var options = new AnalysisOptions
         {
             Bitstream = mode,
@@ -45,7 +48,8 @@ public sealed class MediaInspection : IDisposable
             MaxReadBytes = limits.MaxReadBytes,
             MaxStateBytes = limits.MaxStateBytes,
             LightBytesPerTrack = limits.LightBytesPerTrack,
-            Index = new IndexLimits(limits.MaxSamplesPerTrack, limits.MaxSamplesPerFile, limits.MaxChunksPerTrack)
+            Index = new IndexLimits(limits.MaxSamplesPerTrack, limits.MaxSamplesPerFile, limits.MaxChunksPerTrack),
+            External = external
         };
         snapshot = OpenMediaPipeline.Run(source, identity, options, AnalyzerRegistry.Default,
             progress is null ? null : new ProgressAdapter(progress), token);
@@ -159,7 +163,7 @@ public sealed class MediaInspection : IDisposable
             current.Elapsed.TotalMilliseconds, current.Findings.CountAtLeast(Severity.Error),
             current.Findings.CountAtLeast(Severity.Warning) - current.Findings.CountAtLeast(Severity.Error),
             current.Findings.CountAtLeast(Severity.Info) - current.Findings.CountAtLeast(Severity.Warning), current.Movie.IsFragmented,
-            "Read-only container, sample timing (moov tables and self-contained movie fragments), AVC headers and AAC configuration checks. No decoding, pixel-range validation or repair. Media segments are not joined with a separate initialization segment.");
+            Scope(current.External));
         var tracks = current.Movie.Tracks.Select(t =>
         {
             var index = current.IndexOf(t.Ordinal)!;
@@ -179,8 +183,59 @@ public sealed class MediaInspection : IDisposable
         {
             RuleHits = current.Findings.Hits.Select(h => new RuleHitsDto(h.Rule.Id, h.Track, h.Counts,
                 h.Ranges.Select(r => (IReadOnlyList<SampleRangeDto>)r.Select(p => new SampleRangeDto(p.First, p.Last)).ToArray()).ToArray(),
-                h.RangesTruncated)).ToArray()
+                h.RangesTruncated)).ToArray(),
+            ExternalTools = External(current.External)
         };
+    }
+
+    private const string NativeScope = "Read-only container, sample timing (moov tables and self-contained movie fragments), AVC headers and AAC configuration checks. Media segments are not joined with a separate initialization segment. No pixel-range validation or repair.";
+
+    /// <summary>What the analysis covered, in one paragraph. A decode that ran is named with its limits and never as a verdict.</summary>
+    private static string Scope(ExternalResult external)
+    {
+        var probe = external.Probe switch
+        {
+            ProbeMode.Off => "",
+            ProbeMode.Streams => " FFprobe stream observations were requested.",
+            _ => " FFprobe stream and packet observations were requested; packets are compared with the sample index by offset and size."
+        };
+        var decode = external.Decode switch
+        {
+            DecodeMode.Off => " Nothing was decoded.",
+            DecodeMode.Sampled => " A sampled FFmpeg decode was requested: only the listed windows were decoded. " + ExternalRules.DecodeCaveat,
+            _ => " A full FFmpeg decode was requested. " + ExternalRules.DecodeCaveat
+        };
+        return NativeScope + probe + decode + (external.Requested ? " See the coverage entries for what actually ran." : "");
+    }
+
+    private static ExternalToolsDto? External(ExternalResult external)
+    {
+        if (!external.Requested) return null;
+        return new ExternalToolsDto(external.Probe, external.Decode, ExternalRules.DecodeCaveat,
+            external.Tools.Select(t => new ToolDto(t.Role, Clean(t.Path), t.Available, t.Reason, CleanOptional(t.Detail), t.Identity?.Length,
+                t.Identity?.Sha256, CleanOptional(t.Identity?.VersionLine), CleanOptional(t.Identity?.Version),
+                t.Identity?.Configuration is { } configuration ? CellText.Clean(configuration, 8192) : null)
+            {
+                Libraries = t.Identity?.Libraries.Select(Clean).ToArray() ?? [],
+                Capabilities = t.Identity?.Capabilities.Select(Clean).ToArray() ?? []
+            }).ToArray(),
+            external.Runs.Select(r => new ToolRunDto(r.Purpose, r.Track, Clean(r.Run.Program), r.Run.Arguments.Select(a => CellText.Clean(a, 4096)).ToArray(),
+                r.Run.End.ToString(), r.Run.ExitCode, r.Run.Elapsed.TotalMilliseconds, r.Run.StdoutBytes, r.Run.StderrBytes, r.Run.StderrLines,
+                r.Run.StderrKept.Select(Clean).ToArray(), CleanOptional(r.Run.Detail))).ToArray(),
+            external.Streams.Select(s => new ProbeStreamDto(s.Stream.Index, CleanOptional(s.Stream.Id), CleanOptional(s.Stream.CodecType),
+                CleanOptional(s.Stream.CodecName), CleanOptional(s.Stream.Profile), s.Stream.Width, s.Stream.Height, CleanOptional(s.Stream.PixelFormat),
+                s.Stream.SampleRate, s.Stream.Channels,
+                s.Stream.TimeBaseNumerator is { } numerator && s.Stream.TimeBaseDenominator is { } denominator ? $"{numerator}/{denominator}" : null,
+                s.Stream.StartPts, s.Stream.DurationTs, s.Stream.Frames, s.Track, s.Association)
+            {
+                Packets = s.Packets is { } p ? new ProbePacketsDto(p.Count, p.Bytes, p.Key, p.FlaggedCorrupt, p.Compared, p.Mismatched,
+                    p.FirstMismatch < 0 ? null : p.FirstMismatch + 1, p.NotJudged) : null
+            }).ToArray(),
+            external.Decodes.Select(d => new DecodeRunDto(d.Track, d.StreamIndex, d.StartSeconds, d.DurationSeconds, d.RunIndex, d.Outcome.ReachedEnd,
+                d.Outcome.Frames, d.Outcome.OutTimeMicroseconds, d.Outcome.Errors, d.Outcome.Warnings, d.Outcome.Concealment,
+                d.Outcome.OutputSideLines, d.Outcome.OtherLines, d.Outcome.LinesNotListed,
+                d.Outcome.Messages.Select(m => new DecodeMessageDto(m.Kind.ToString(), Clean(m.Level), Clean(m.Component), Clean(m.Text), Clean(m.Example),
+                    m.Count, m.OutputSide)).ToArray())).ToArray());
     }
 
     private static FindingDto Finding(Finding f, int index) => new(EntityKey.FindingRow(index).ToString(),

@@ -2,6 +2,7 @@ using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Codecs;
 using Mp4Enterprise.Engine.Common;
+using Mp4Enterprise.Engine.Features.ExternalTools;
 using Mp4Enterprise.Engine.Features.IndexSamples;
 using Mp4Enterprise.Engine.Formats.IsoBmff;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
@@ -18,6 +19,7 @@ namespace Mp4Enterprise.Engine.Features.OpenMedia;
 /// <remarks>
 /// Cancellation before the bitstream stage throws <see cref="OperationCanceledException"/>: there is nothing worth keeping.
 /// Cancellation during it yields a snapshot in the Cancelled state with the unfinished tracks marked as not checked.
+/// The same holds for the external tools that run after it: a cancelled, failed or missing tool leaves coverage, never an exception.
 /// I/O errors always propagate; they mean the file cannot be read reliably, which is a different thing from a damaged file.
 /// </remarks>
 internal static class OpenMediaPipeline
@@ -60,7 +62,13 @@ internal static class OpenMediaPipeline
         foreach (var track in bitstream.Tracks) coverage.AddRange(track.Coverage);
         coverage.AddRange(colorCoverage);
 
-        var findings = FrozenFindings.Combine([structure.Freeze(), index.Findings, validation.Findings, bitstream.Findings, colorFindings.Freeze()]);
+        // External tools run last and only add their own records: nothing above is changed by what they report.
+        var external = !bitstream.Cancelled
+            ? ExternalStage.Run(options.External, movie, index, source.Path, budget, options.Index.MaxSamplesPerFile, progress)
+            : options.External is { Requested: true } plan ? ExternalStage.NotRun(plan, "cancelled") : ExternalStage.NotRequested;
+        coverage.AddRange(external.Coverage);
+
+        var findings = FrozenFindings.Combine([structure.Freeze(), index.Findings, validation.Findings, bitstream.Findings, colorFindings.Freeze(), external.Findings]);
         var statistics = index.Tracks.Select(TrackStatistics.Build).ToList();
         return new MediaSnapshot
         {
@@ -71,11 +79,12 @@ internal static class OpenMediaPipeline
             Index = index,
             Validation = validation,
             Bitstreams = bitstream.Tracks,
+            External = external,
             Statistics = statistics,
             Producer = ProducerClues.Collect(movie, scan.Tree, index, bitstream.Tracks),
             Findings = findings,
             Coverage = coverage,
-            State = MediaSnapshot.Judge(coverage, bitstream.Cancelled),
+            State = MediaSnapshot.Judge(coverage, bitstream.Cancelled || external.Cancelled),
             Elapsed = budget.Elapsed,
             BytesRead = budget.ReadBytes
         };

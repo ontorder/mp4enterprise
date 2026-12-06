@@ -1,6 +1,7 @@
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Codecs;
+using Mp4Enterprise.Engine.Features.ExternalTools;
 using Mp4Enterprise.Engine.Features.IndexSamples;
 using Mp4Enterprise.Engine.Formats.IsoBmff;
 using Mp4Enterprise.Engine.Formats.IsoBmff.Movie;
@@ -26,6 +27,8 @@ internal sealed class MediaSnapshot
     public required IndexResult Index { get; init; }
     public required ValidateResult Validation { get; init; }
     public required IReadOnlyList<TrackBitstream> Bitstreams { get; init; }
+    /// <summary>What external tools reported. Observations of those tools only: no other member of the snapshot is derived from it.</summary>
+    public ExternalResult External { get; init; } = ExternalResult.Empty;
     public required IReadOnlyList<TrackStatistics> Statistics { get; init; }
     public required IReadOnlyList<ProducerClue> Producer { get; init; }
     public required FrozenFindings Findings { get; init; }

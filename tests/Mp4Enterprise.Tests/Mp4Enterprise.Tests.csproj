@@ -26,17 +26,25 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Mp4Enterprise.Engine\Mp4Enterprise.Engine.csproj" />
     <ProjectReference Include="..\..\src\Mp4Enterprise.Hosting\Mp4Enterprise.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\Mp4Enterprise.Adapters.FFmpeg\Mp4Enterprise.Adapters.FFmpeg.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Mp4Enterprise.Worker\Mp4Enterprise.Worker.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\Mp4Enterprise.WinForms\Mp4Enterprise.WinForms.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\FakeMediaTool\FakeMediaTool.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <Target Name="CopyWorker" AfterTargets="Build">
     <ItemGroup>
       <WorkerFiles Include="..\..\src\Mp4Enterprise.Worker\bin\$(Configuration)\net11.0\*" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerFiles)" DestinationFolder="$(OutDir)worker" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyFakeTool" AfterTargets="Build">
+    <ItemGroup>
+      <FakeToolFiles Include="..\FakeMediaTool\bin\$(Configuration)\net11.0\FakeMediaTool.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FakeToolFiles)" DestinationFolder="$(OutDir)faketool" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="CopyDesktop" AfterTargets="Build">
     <ItemGroup>

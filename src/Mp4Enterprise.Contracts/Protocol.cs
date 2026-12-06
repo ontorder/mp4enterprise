@@ -11,6 +11,49 @@ public sealed record LogOptions
     public string MinimumLevel { get; init; } = "info";
 }
 
+/// <summary>An external executable to use, by absolute path. A SHA-256 pins the exact build: any other bytes at that path are refused.</summary>
+public sealed record ToolPathOptions
+{
+    public required string Path { get; init; }
+    public string? Sha256 { get; init; }
+}
+
+/// <summary>
+/// Optional FFprobe observations and FFmpeg decode validation. Nothing runs unless a mode is set, and no executable is
+/// searched for: the paths given here are the only ones used.
+/// </summary>
+public sealed record ExternalToolOptions
+{
+    public ToolPathOptions? Ffprobe { get; init; }
+    public ToolPathOptions? Ffmpeg { get; init; }
+    public ProbeMode Probe { get; init; } = ProbeMode.Off;
+    public DecodeMode Decode { get; init; } = DecodeMode.Off;
+    public int SampleWindows { get; init; } = 5;
+    public int SampleWindowSeconds { get; init; } = 2;
+    public int ToolTimeoutSeconds { get; init; } = 600;
+    public int StallSeconds { get; init; } = 30;
+
+    public void Validate()
+    {
+        if (!Enum.IsDefined(Probe) || !Enum.IsDefined(Decode))
+            throw new ArgumentException("Unsupported probe or decode mode.");
+        if (SampleWindows is < 1 or > 64 || SampleWindowSeconds is < 1 or > 600 ||
+            ToolTimeoutSeconds is < 1 or > 86_400 || StallSeconds is < 1 or > 3_600)
+            throw new ArgumentException("External tool limits are outside their supported bounds.");
+        if (Probe != ProbeMode.Off && Ffprobe is null)
+            throw new ArgumentException("Probing requires externalTools.ffprobe.");
+        if (Decode != DecodeMode.Off && (Ffmpeg is null || Ffprobe is null))
+            throw new ArgumentException("Decode validation requires externalTools.ffmpeg, and externalTools.ffprobe to match tracks to streams.");
+        foreach (var tool in new[] { Ffprobe, Ffmpeg })
+        {
+            if (tool is null) continue;
+            InspectionRequest.RequireAbsolute(tool.Path);
+            if (tool.Sha256 is { } hash && (hash.Length != 64 || hash.Any(c => !char.IsAsciiHexDigit(c))))
+                throw new ArgumentException("A tool SHA-256 must be 64 hexadecimal digits.");
+        }
+    }
+}
+
 public sealed record InspectionRequest
 {
     public int SchemaVersion { get; init; } = 2;
@@ -22,6 +65,7 @@ public sealed record InspectionRequest
     public BitstreamMode Bitstream { get; init; } = BitstreamMode.Light;
     public string FailOn { get; init; } = "error";
     public required LogOptions Logging { get; init; }
+    public ExternalToolOptions? ExternalTools { get; init; }
 
     public void Validate(bool batch)
     {
@@ -42,10 +86,11 @@ public sealed record InspectionRequest
         if (Logging.Destination == "file") RequireAbsolute(Logging.Path);
         if (Logging.Destination == "stdout" && Logging.Path is not null)
             throw new ArgumentException("Stdout logging cannot specify a file path.");
-        var paths = new[] { InputPath, ResultPath, Logging.Path }.Where(p => p is not null)
+        ExternalTools?.Validate();
+        var paths = new[] { InputPath, ResultPath, Logging.Path, ExternalTools?.Ffprobe?.Path, ExternalTools?.Ffmpeg?.Path }.Where(p => p is not null)
             .Select(p => System.IO.Path.GetFullPath(p!)).ToArray();
         if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length)
-            throw new ArgumentException("Input, result and log paths must be different.");
+            throw new ArgumentException("Input, result, log and tool paths must be different.");
     }
 
     public static void RequireAbsolute(string? path)

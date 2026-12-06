@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "jobId": "inspection-002",
+  "operation": "inspect",
+  "inputPath": "C:\\Media\\input.mp4",
+  "resultPath": "C:\\Jobs\\inspection-002.result.json",
+  "bitstream": "light",
+  "failOn": "error",
+  "logging": {
+    "destination": "file",
+    "path": "C:\\Jobs\\inspection-002.events.jsonl",
+    "minimumLevel": "info"
+  },
+  "externalTools": {
+    "ffprobe": {
+      "path": "C:\\Tools\\ffmpeg\\bin\\ffprobe.exe"
+    },
+    "ffmpeg": {
+      "path": "C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe"
+    },
+    "probe": "packets",
+    "decode": "sampled",
+    "sampleWindows": 5,
+    "sampleWindowSeconds": 2,
+    "toolTimeoutSeconds": 600,
+    "stallSeconds": 30
+  }
+}

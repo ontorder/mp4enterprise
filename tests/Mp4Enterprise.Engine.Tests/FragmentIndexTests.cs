@@ -2,6 +2,7 @@ using System.Text;
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Common;
+using Mp4Enterprise.Engine.Features.ExternalTools;
 using Mp4Enterprise.Engine.Features.IndexSamples;
 using Mp4Enterprise.Engine.Features.OpenMedia;
 using Mp4Enterprise.Engine.Formats.IsoBmff;
@@ -829,6 +830,39 @@ public sealed class FragmentIndexTests
         Assert.DoesNotContain("table.offset-outside-mdat", undeclared.ValidationRules);
         Assert.Equal((CoverageState.Partial, "sample-entry-unknown"), (undeclared.Coverage("sample-positions", 1).State, undeclared.Coverage("sample-positions", 1).Reason));
         Assert.Equal((CoverageState.Partial, "sample-entry-unknown"), (undeclared.Coverage("chunk-layout").State, undeclared.Coverage("chunk-layout").Reason));
+    }
+
+    [Fact]
+    public void External_packets_are_not_held_against_samples_without_a_declared_sample_entry()
+    {
+        var init = Renamed(Init(), "trex", "free");
+        var flagged = new Traf { DefaultFlags = SyncFlags };
+        var undeclared = TestPipeline.Run(File(init, [flagged], [flagged]));
+        var declared = TestPipeline.Run(File(init, [flagged with { Description = 1 }], [flagged with { Description = 1 }]));
+
+        // A demuxer that places every packet four bytes later than the tables place the sample.
+        static ExternalResult Probe(Analyzed file) => ExternalStage.Run(
+            new ExternalToolsPlan
+            {
+                Probe = ProbeMode.Packets,
+                Prober = new FakeProber
+                {
+                    Streams = ExternalFakes.StreamsOf(file),
+                    Packets = ExternalFakes.PacketsOf(file).Select(p => p with { Position = p.Position + 4 }).ToList()
+                }
+            }, file.Movie, file.Index, @"C:\mediaragments.mp4", AnalysisBudget.Unlimited(), long.MaxValue);
+
+        // With the sample entry declared the difference is a finding at the first sample...
+        var judged = Probe(declared);
+        var finding = Assert.Single(judged.Findings.Items);
+        Assert.Equal(("probe.packet-layout-mismatch", EntityKey.Sample(1, 1)), (finding.RuleId, finding.Subject));
+        Assert.Equal(CoverageState.Complete, judged.Coverage.Single(c => c.Scope == "packet-cross-check").State);
+        // ...and without it the file does not say which data the samples refer to, so nothing is compared and nothing is reported.
+        var unjudged = Probe(undeclared);
+        Assert.Empty(unjudged.Findings.Items);
+        var entry = unjudged.Coverage.Single(c => c.Scope == "packet-cross-check");
+        Assert.Equal((CoverageState.Partial, "packets-not-judged", false), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Equal((4, 0, 4), (unjudged.Streams[0].Packets!.Count, unjudged.Streams[0].Packets!.Compared, unjudged.Streams[0].Packets!.NotJudged));
     }
 
     [Theory]

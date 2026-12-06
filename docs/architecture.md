@@ -53,8 +53,9 @@ Mp4Enterprise.Engine -> Core
   Codecs\Avc\ and Aac\    configuration/syntax observations, not a decoder
   Storage\               read windows, indexes, artifact lifecycle
 
-Mp4Enterprise.Adapters.FFmpeg -> Engine, Core
+Mp4Enterprise.Adapters.FFmpeg -> Engine, Core, Hosting
   Implement inward-facing probe/decode/remux ports; normalize vendor output here
+  (S09: probe and decode ports; Hosting only for the owned kill-on-close job)
 
 Mp4Enterprise.Contracts -> Core
   Versioned process requests/results/events and paged query messages
@@ -62,7 +63,7 @@ Mp4Enterprise.Contracts -> Core
 Mp4Enterprise.Hosting -> Contracts
   Shared bounded logging, local pipe transport, process ownership and result files
 
-Mp4Enterprise.Worker -> Engine, Hosting (and future Adapters.FFmpeg)
+Mp4Enterprise.Worker -> Engine, Hosting, Adapters.FFmpeg
   Windowless executable; processing composition root; job and IPC host
 
 Mp4Enterprise.WinForms -> Hosting (Contracts transitively)
