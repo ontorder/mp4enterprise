@@ -47,6 +47,7 @@ internal static class ChunkLayoutValidator
         var usable = tracks.Where(t => t.Coverage.State != CoverageState.Skipped && t.Index.Count > 0).ToList();
         if (usable.Count == 0)
             return tracks.Any(t => t.Coverage.State == CoverageState.Partial)
+                    || context.Index.Coverage.Any(c => c.Scope == FragmentIndexer.Scope && c.State == CoverageState.Partial)
                 ? new CoverageEntry(ValidateStage.Name, 0, Scope, CoverageState.Partial, "index-incomplete")
                 {
                     Detail = "No sample could be indexed, although the sample tables or track runs declare some, so the layout of the media data was not checked."

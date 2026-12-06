@@ -332,6 +332,103 @@ public sealed class SampleIndexTests
     }
 
     [Fact]
+    public void Stts_entries_beyond_the_tracks_samples_stay_as_evidence_but_add_no_duration()
+    {
+        // Six samples; stts lists ten: 4 of 5 ticks, then 6 of 7 ticks. Only the first two of the second entry are samples.
+        var data = Movie(Stts((4, 5), (6, 7)), Stsc((1, 6, 1)), Stsz(1, 1, 1, 1, 1, 1), Stco(100));
+        var built = Build(data);
+        var result = Only(built);
+        var stats = result.Stats;
+
+        Assert.Equal((10UL, (UInt128)62), (stats.SttsSamples, stats.SttsDuration));
+        Assert.Equal((6UL, (UInt128)34), (stats.SttsAppliedSamples, stats.SttsAppliedDuration));
+        Assert.Equal((4UL, (UInt128)28), (stats.SttsSurplusSamples, stats.SttsSurplusDuration));
+        Assert.Equal((6UL, (UInt128)34), (stats.TimedSamples, stats.TotalDuration));
+        Assert.Equal(34, stats.DtsEnd);
+        var finding = Assert.Single(built.Findings.Items, f => f.RuleId == TableRules.SttsCountMismatch.Id);
+        Assert.Contains("are not counted in the duration of the track", finding.Message);
+
+        // Everything derived from the duration uses the six samples: statistics, bitrate and the mdhd comparison.
+        var analyzed = TestPipeline.Run(data);
+        var mdhd = Assert.Single(analyzed.Validation.Findings.Items, f => f.RuleId == "time.duration-mdhd-vs-stts");
+        Assert.Contains("0.034 s", mdhd.Message);
+        Assert.DoesNotContain("0.062", mdhd.Message);
+        var statistics = Snapshots.Open(data).StatisticsOf(1)!;
+        Assert.Equal(0.034, statistics.DurationSeconds, 6);
+        Assert.Equal(6 * 8 / 0.034, statistics.AverageBitrate!.Value, 3);
+    }
+
+    [Fact]
+    public void A_corrupt_delta_in_a_surplus_stts_entry_is_not_taken_for_a_sample_duration()
+    {
+        var surplus = TestPipeline.Run(Movie(Stts((6, 5), (1, 0x80000000)), Stsc((1, 6, 1)), Stsz(1, 1, 1, 1, 1, 1), Stco(100)));
+        var applied = TestPipeline.Run(Movie(Stts((5, 5), (1, 0x80000000)), Stsc((1, 6, 1)), Stsz(1, 1, 1, 1, 1, 1), Stco(100)));
+
+        Assert.Equal(0x80000000u, surplus.Index.Tracks[0].Stats.SttsMaxDelta);
+        Assert.Equal(5u, surplus.Index.Tracks[0].Stats.SttsAppliedMaxDelta);
+        Assert.DoesNotContain("time.huge-delta", surplus.ValidationRules);
+        Assert.Contains("time.huge-delta", applied.ValidationRules);
+    }
+
+    [Fact]
+    public void Ctts_entries_beyond_the_tracks_samples_stay_as_evidence_but_are_not_offsets_of_samples()
+    {
+        // Four samples; ctts (version 1) lists nine: 3 of +10, then 6 of -50. Only the first of the second entry is a sample.
+        var data = Movie(Stts((4, 10)), Ctts(1, (3, 10), (6, 0xFFFFFFCEu)), Stsc((1, 4, 1)), Stsz(1, 1, 1, 1), Stco(100));
+        var built = Build(data);
+        var stats = Only(built).Stats;
+
+        Assert.Equal((9UL, -50, 10, 6UL), (stats.CttsSamples, stats.CttsMin, stats.CttsMax, stats.CttsNegativeSamples));
+        Assert.Equal((4UL, -50, 10, 1UL), (stats.CttsAppliedSamples, stats.CttsAppliedMin, stats.CttsAppliedMax, stats.CttsAppliedNegativeSamples));
+        Assert.Equal((5UL, -50, -50, 5UL), (stats.CttsSurplusSamples, stats.CttsSurplusMin, stats.CttsSurplusMax, stats.CttsSurplusNegativeSamples));
+        Assert.Equal([10, 10, 10, -50], Enumerable.Range(0, 4).Select(Only(built).Index.CompositionOffset));
+        var finding = Assert.Single(built.Findings.Items, f => f.RuleId == TableRules.CttsCountMismatch.Id);
+        Assert.Contains("describe no sample", finding.Message);
+        Assert.Contains(finding.Evidence!, e => e is { Name: "surplus-smallest-offset", Value: "-50" });
+
+        // The one sample that does have the negative offset is the one the validator counts.
+        var negative = Assert.Single(TestPipeline.Run(data).Of("time.negative-composition-offset"));
+        Assert.StartsWith("1 samples have a negative composition offset", negative.Message);
+    }
+
+    [Fact]
+    public void Offsets_in_surplus_ctts_entries_lead_to_no_conclusion_about_the_samples()
+    {
+        byte[] Four(byte version, params (uint Count, uint Offset)[] ctts) =>
+            Movie(Stts((4, 10)), Ctts(version, ctts), Stsc((1, 4, 1)), Stsz(1, 1, 1, 1), Stco(100));
+
+        // Negative, wrapped and absurdly large offsets, each once in an entry past the last sample and once on a real sample.
+        var surplusNegative = TestPipeline.Run(Four(1, (4, 10), (3, 0xFFFFFFCEu)));
+        var sampleNegative = TestPipeline.Run(Four(1, (3, 10), (1, 0xFFFFFFCEu)));
+        var surplusWrapped = TestPipeline.Run(Four(0, (4, 10), (3, 0xFFFFFFCEu)));
+        var sampleWrapped = TestPipeline.Run(Four(0, (3, 10), (1, 0xFFFFFFCEu)));
+        var surplusLarge = TestPipeline.Run(Four(1, (4, 10), (3, 0x7FFFFFFFu)));
+        var sampleLarge = TestPipeline.Run(Four(1, (3, 10), (1, 0x7FFFFFFFu)));
+
+        Assert.DoesNotContain("time.negative-composition-offset", surplusNegative.ValidationRules);
+        Assert.Contains("time.negative-composition-offset", sampleNegative.ValidationRules);
+        Assert.DoesNotContain("time.ctts-v0-signed", surplusWrapped.ValidationRules);
+        Assert.Contains("time.ctts-v0-signed", sampleWrapped.ValidationRules);
+        Assert.DoesNotContain("time.ctts-large", surplusLarge.ValidationRules);
+        Assert.Contains("time.ctts-large", sampleLarge.ValidationRules);
+
+        // The range of the track is that of its samples; the table's own range is still there to look at.
+        var stats = surplusLarge.Index.Tracks[0].Stats;
+        Assert.Equal((10, 10), (stats.CompositionMin, stats.CompositionMax));
+        Assert.Equal((10, int.MaxValue), (stats.CttsMin, stats.CttsMax));
+        Assert.Equal((int.MaxValue, int.MaxValue), (stats.CttsSurplusMin, stats.CttsSurplusMax));
+    }
+
+    [Fact]
+    public void Samples_ctts_does_not_reach_count_as_offset_zero_in_the_range_of_the_track()
+    {
+        var stats = Only(Build(Movie(Stts((4, 10)), Ctts(0, (3, 10)), Stsc((1, 4, 1)), Stsz(1, 1, 1, 1), Stco(100)))).Stats;
+
+        Assert.Equal((3UL, 0UL), (stats.CttsAppliedSamples, stats.CttsSurplusSamples));
+        Assert.Equal((0, 10), (stats.CompositionMin, stats.CompositionMax));
+    }
+
+    [Fact]
     public void A_per_track_sample_cap_ends_in_partial_coverage_with_complete_totals()
     {
         var built = Build(

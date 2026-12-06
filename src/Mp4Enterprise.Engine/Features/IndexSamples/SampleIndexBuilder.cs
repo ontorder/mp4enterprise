@@ -74,7 +74,16 @@ internal sealed class SampleIndexBuilder
         // In a fragmented movie the tables of moov are normally empty (or absent): every sample is described by the
         // track runs of the fragments, which FragmentIndexer appends to this index afterwards.
         if (fragmented && declared == 0 && (chunkOffsets?.DeclaredCount ?? 0) == 0)
-            return Result(index, tables, CoverageEntry.Complete(Stage, track.Ordinal, Scope));
+        {
+            // Empty size and chunk tables are expected, but time tables that list samples moov does not have are not:
+            // they are totalled and compared like in any other track.
+            if ((tables.Stts?.DeclaredCount ?? 0) > 0 || (tables.Ctts?.DeclaredCount ?? 0) > 0)
+            {
+                DrainTotals();
+                CompareCounts(sizes, tables);
+            }
+            return Result(index, tables, Coverage(index, declared));
+        }
 
         ReportMissing(tables);
         var canPlace = sizes is not null && stsc is not null && chunkOffsets is not null;
@@ -88,8 +97,8 @@ internal sealed class SampleIndexBuilder
             if (wanted > 0 && granted == 0) Incomplete("sample-cap", "The per-file sample limit was already used up by earlier tracks.");
             else if (granted > 0 && ScanStss(tables.Stss, granted, declared, out syncBits))
             {
-                if (tables.Stts is { } stts) deltas = new DeltaStream(new PairCursor(source, stts, budget), budget);
-                if (tables.Ctts is { } ctts) offsets = new OffsetStream(new PairCursor(source, ctts, budget), ctts.Version);
+                if (tables.Stts is { } stts) deltas = new DeltaStream(new PairCursor(source, stts, budget), budget, SampleLimit());
+                if (tables.Ctts is { } ctts) offsets = new OffsetStream(new PairCursor(source, ctts, budget), ctts.Version, SampleLimit());
                 PlaceSamples(index, sizes!, stsc!, chunkOffsets!, syncBits, granted);
             }
             if (!cut)
@@ -320,19 +329,30 @@ internal sealed class SampleIndexBuilder
     /// <summary>Reads the rest of stts/ctts so their totals cover every entry, not only the samples that could be placed.</summary>
     private void DrainTotals()
     {
-        if (deltas is null && track.Tables.Stts is { } stts) deltas = new DeltaStream(new PairCursor(source, stts, budget), budget);
-        if (offsets is null && track.Tables.Ctts is { } ctts) offsets = new OffsetStream(new PairCursor(source, ctts, budget), ctts.Version);
+        if (deltas is null && track.Tables.Stts is { } stts) deltas = new DeltaStream(new PairCursor(source, stts, budget), budget, SampleLimit());
+        if (offsets is null && track.Tables.Ctts is { } ctts) offsets = new OffsetStream(new PairCursor(source, ctts, budget), ctts.Version, SampleLimit());
         if (deltas is not null && !deltas.Drain()) Stop(budget.ExhaustedReason ?? "time-budget", "Reading the decoding time table was cut short.");
         if (offsets is not null && !offsets.Drain(budget)) Stop(budget.ExhaustedReason ?? "time-budget", "Reading the composition offset table was cut short.");
     }
 
+    /// <summary>
+    /// How many samples the track has for stts and ctts to describe: the count of the size table (declared, or stored when that
+    /// is larger). Entries beyond it are surplus. A classic track without a size table has no count to hold them against, so
+    /// nothing is surplus; the moov of a fragmented track without one has no samples.
+    /// </summary>
+    private ulong SampleLimit() => track.Tables.Sizes is { } sizes
+        ? (ulong)Math.Max(Math.Max(sizes.DeclaredCount, sizes.AvailableCount), 0)
+        : fragmented ? 0 : ulong.MaxValue;
+
     private void CompareCounts(TableRef? sizes, SampleTableRefs tables)
     {
-        if (sizes is null) return;
+        // Without a size table a classic track has nothing to compare with (its absence is reported); in a fragmented movie
+        // moov then simply holds no sample.
+        if (sizes is null && !fragmented) return;
         // A total that matches either the declared or the stored size count is consistent with one reading of a cut
         // size table, whose own finding already explains the difference.
-        var declared = (ulong)Math.Max(sizes.DeclaredCount, 0);
-        var stored = (ulong)Math.Max(sizes.AvailableCount, 0);
+        var declared = (ulong)Math.Max(sizes?.DeclaredCount ?? 0, 0);
+        var stored = (ulong)Math.Max(sizes?.AvailableCount ?? 0, 0);
 
         if (tables.Stts is { BoxCut: false, CountExceedsPayload: false } stts && deltas is not null && deltas.Samples != declared && deltas.Samples != stored)
         {
@@ -341,9 +361,10 @@ internal sealed class SampleIndexBuilder
             findings.Report(TableRules.SttsCountMismatch, EntityKey.Box(stts.BoxIndex),
                 fewer
                     ? $"stts accounts for {Fmt.Dec(deltas.Samples)} samples but the track has {Fmt.Dec(stored)}; the last {Fmt.Dec(gap)} have no duration (0 was used)."
-                    : $"stts accounts for {Fmt.Dec(deltas.Samples)} samples but the track has {Fmt.Dec(stored)}; the entries for the extra {Fmt.Dec(gap)} were ignored.",
+                    : $"stts accounts for {Fmt.Dec(deltas.Samples)} samples but the track has {Fmt.Dec(stored)}; the entries for the extra {Fmt.Dec(gap)} ({Fmt.Dec128(deltas.Duration - deltas.AppliedDuration)} of the table's {Fmt.Dec128(deltas.Duration)} ticks) are not counted in the duration of the track.",
                 severity: fewer && gap > 1 ? Severity.Error : Severity.Warning,
-                evidence: [new("stts-samples", Fmt.Dec(deltas.Samples)), new("track-samples", Fmt.Dec(stored))]);
+                evidence: [new("stts-samples", Fmt.Dec(deltas.Samples)), new("track-samples", Fmt.Dec(stored)),
+                    new("stts-duration", Fmt.Dec128(deltas.Duration)), new("applied-duration", Fmt.Dec128(deltas.AppliedDuration))]);
         }
         if (tables.Ctts is { BoxCut: false, CountExceedsPayload: false } ctts && offsets is not null && offsets.Samples != declared && offsets.Samples != stored)
         {
@@ -352,9 +373,13 @@ internal sealed class SampleIndexBuilder
             findings.Report(TableRules.CttsCountMismatch, EntityKey.Box(ctts.BoxIndex),
                 fewer
                     ? $"ctts accounts for {Fmt.Dec(offsets.Samples)} samples but the track has {Fmt.Dec(stored)}; the last {Fmt.Dec(gap)} were given a composition offset of 0."
-                    : $"ctts accounts for {Fmt.Dec(offsets.Samples)} samples but the track has {Fmt.Dec(stored)}; the entries for the extra {Fmt.Dec(gap)} were ignored.",
+                    : $"ctts accounts for {Fmt.Dec(offsets.Samples)} samples but the track has {Fmt.Dec(stored)}; the entries for the extra {Fmt.Dec(gap)} (offsets from {Fmt.Dec(offsets.SurplusMin)} to {Fmt.Dec(offsets.SurplusMax)} ticks) describe no sample and take no part in the checks of the track's composition times.",
                 severity: fewer ? Severity.Warning : Severity.Info,
-                evidence: [new("ctts-samples", Fmt.Dec(offsets.Samples)), new("track-samples", Fmt.Dec(stored))]);
+                evidence: fewer
+                    ? [new("ctts-samples", Fmt.Dec(offsets.Samples)), new("track-samples", Fmt.Dec(stored))]
+                    : [new("ctts-samples", Fmt.Dec(offsets.Samples)), new("track-samples", Fmt.Dec(stored)),
+                        new("surplus-smallest-offset", Fmt.Dec(offsets.SurplusMin)), new("surplus-largest-offset", Fmt.Dec(offsets.SurplusMax)),
+                        new("surplus-negative-samples", Fmt.Dec(offsets.Negative - offsets.AppliedNegative))]);
         }
     }
 
@@ -375,6 +400,10 @@ internal sealed class SampleIndexBuilder
             SttsDuration = deltas?.Duration ?? 0,
             SttsZeroDeltaSamples = deltas?.ZeroSamples ?? 0,
             SttsMaxDelta = deltas?.MaxDelta ?? 0,
+            SttsAppliedSamples = deltas?.AppliedSamples ?? 0,
+            SttsAppliedDuration = deltas?.AppliedDuration ?? 0,
+            SttsAppliedZeroDeltaSamples = deltas?.AppliedZeroSamples ?? 0,
+            SttsAppliedMaxDelta = deltas?.AppliedMaxDelta ?? 0,
             HasCtts = tables.Ctts is not null,
             CttsVersion = tables.Ctts?.Version ?? 0,
             CttsEntries = offsets?.Entries ?? 0,
@@ -383,6 +412,13 @@ internal sealed class SampleIndexBuilder
             CttsMax = offsets?.Max ?? 0,
             CttsNegativeSamples = offsets?.Negative ?? 0,
             CttsWrappedSamples = offsets?.Wrapped ?? 0,
+            CttsAppliedSamples = offsets?.AppliedSamples ?? 0,
+            CttsAppliedMin = offsets?.AppliedMin ?? 0,
+            CttsAppliedMax = offsets?.AppliedMax ?? 0,
+            CttsAppliedNegativeSamples = offsets?.AppliedNegative ?? 0,
+            CttsAppliedWrappedSamples = offsets?.AppliedWrapped ?? 0,
+            CttsSurplusMin = offsets?.SurplusMin ?? 0,
+            CttsSurplusMax = offsets?.SurplusMax ?? 0,
             HasStss = tables.Stss is not null,
             StssEntries = tables.Stss?.AvailableCount ?? 0,
             StssOutOfOrder = stssOutOfOrder,
@@ -419,8 +455,12 @@ internal sealed class SampleIndexBuilder
 
     private static string Name(uint type) => Fmt.FourCc(type);
 
-    /// <summary>The decoding time deltas of stts, handed out one sample at a time while the totals are accumulated.</summary>
-    private sealed class DeltaStream(PairCursor cursor, AnalysisBudget budget)
+    /// <summary>
+    /// The stts deltas in order, handed out one sample at a time. It totals the table twice: raw (every entry, what the table says) and applied (only the
+    /// first <paramref name="sampleLimit"/> samples, those the track has), so surplus entries stay visible without being
+    /// taken for media duration.
+    /// </summary>
+    private sealed class DeltaStream(PairCursor cursor, AnalysisBudget budget, ulong sampleLimit)
     {
         private uint left;
         private uint value;
@@ -430,6 +470,10 @@ internal sealed class SampleIndexBuilder
         public UInt128 Duration { get; private set; }
         public ulong ZeroSamples { get; private set; }
         public uint MaxDelta { get; private set; }
+        public ulong AppliedSamples { get; private set; }
+        public UInt128 AppliedDuration { get; private set; }
+        public ulong AppliedZeroSamples { get; private set; }
+        public uint AppliedMaxDelta { get; private set; }
 
         public uint Next()
         {
@@ -451,22 +495,34 @@ internal sealed class SampleIndexBuilder
         {
             if (!cursor.TryNext(out var count, out var delta)) return false;
             Entries++;
+            var applied = sampleLimit > Samples ? Math.Min(count, sampleLimit - Samples) : 0;
             Samples += count;
             Duration += (UInt128)count * delta;
             if (delta == 0) ZeroSamples += count;
             if (count > 0 && delta > MaxDelta) MaxDelta = delta;
+            AppliedSamples += applied;
+            AppliedDuration += (UInt128)applied * delta;
+            if (delta == 0) AppliedZeroSamples += applied;
+            if (applied > 0 && delta > AppliedMaxDelta) AppliedMaxDelta = delta;
             left = count;
             value = delta;
             return true;
         }
     }
 
-    /// <summary>The composition offsets of ctts. Version 0 is unsigned and version 1 signed, but real writers store negative offsets in version 0, so both are read as signed and the wrapped ones are counted.</summary>
-    private sealed class OffsetStream(PairCursor cursor, byte version)
+    /// <summary>
+    /// The composition offsets of ctts. Version 0 is unsigned and version 1 signed, but real writers store negative offsets in
+    /// version 0, so both are read as signed and the wrapped ones are counted. Like the stts stream it totals the table raw
+    /// (every entry) and applied (only the first <paramref name="sampleLimit"/> samples, those the track has); the range of
+    /// the surplus entries is kept apart, so they can be inspected without being taken for offsets of samples.
+    /// </summary>
+    private sealed class OffsetStream(PairCursor cursor, byte version, ulong sampleLimit)
     {
         private uint left;
         private int value;
         private bool any;
+        private bool anyApplied;
+        private bool anySurplus;
 
         public long Entries { get; private set; }
         public ulong Samples { get; private set; }
@@ -474,6 +530,13 @@ internal sealed class SampleIndexBuilder
         public int Max { get; private set; }
         public ulong Negative { get; private set; }
         public ulong Wrapped { get; private set; }
+        public ulong AppliedSamples { get; private set; }
+        public int AppliedMin { get; private set; }
+        public int AppliedMax { get; private set; }
+        public ulong AppliedNegative { get; private set; }
+        public ulong AppliedWrapped { get; private set; }
+        public int SurplusMin { get; private set; }
+        public int SurplusMax { get; private set; }
 
         public int Next()
         {
@@ -495,8 +558,10 @@ internal sealed class SampleIndexBuilder
         {
             if (!cursor.TryNext(out var count, out var raw)) return false;
             Entries++;
+            var applied = sampleLimit > Samples ? Math.Min(count, sampleLimit - Samples) : 0;
             Samples += count;
             var offset = unchecked((int)raw);
+            var wrapped = version == 0 && raw > int.MaxValue;
             if (count > 0)
             {
                 if (!any) { Min = Max = offset; any = true; }
@@ -506,7 +571,28 @@ internal sealed class SampleIndexBuilder
                     if (offset > Max) Max = offset;
                 }
                 if (offset < 0) Negative += count;
-                if (version == 0 && raw > int.MaxValue) Wrapped += count;
+                if (wrapped) Wrapped += count;
+            }
+            if (applied > 0)
+            {
+                if (!anyApplied) { AppliedMin = AppliedMax = offset; anyApplied = true; }
+                else
+                {
+                    if (offset < AppliedMin) AppliedMin = offset;
+                    if (offset > AppliedMax) AppliedMax = offset;
+                }
+                AppliedSamples += applied;
+                if (offset < 0) AppliedNegative += applied;
+                if (wrapped) AppliedWrapped += applied;
+            }
+            if (count > applied)
+            {
+                if (!anySurplus) { SurplusMin = SurplusMax = offset; anySurplus = true; }
+                else
+                {
+                    if (offset < SurplusMin) SurplusMin = offset;
+                    if (offset > SurplusMax) SurplusMax = offset;
+                }
             }
             left = count;
             value = offset;

@@ -56,13 +56,15 @@ public sealed class FragmentIndexTests
     }
 
     /// <summary>An init segment (ftyp + moov with mvex/trex, empty tables) of video tracks with ids 1..n at timescale 12800.</summary>
-    private static byte[] Init(int tracks = 1, string? brand = null, long? mehd = null, bool emptyStss = false)
+    private static byte[] Init(int tracks = 1, string? brand = null, long? mehd = null, bool emptyStss = false, byte[]? stts = null, byte[]? ctts = null)
     {
         var spec = new Mp4Spec { Fragments = new Mp4FragmentSpec { MehdDuration = mehd }, Brand = brand };
         for (var t = 0; t < tracks; t++)
         {
             var track = Mp4TrackSpec.Video(4);
             if (emptyStss) track.StssMode = Mp4TableMode.Force;
+            if (stts is not null) track.Raw["stts"] = stts;
+            if (ctts is not null) track.Raw["ctts"] = ctts;
             spec.Tracks.Add(track);
         }
         return Mp4Builder.BuildInit(spec).Bytes;
@@ -376,6 +378,8 @@ public sealed class FragmentIndexTests
         Assert.Equal(0, Track(analyzed).Count);
         Assert.Equal(CoverageState.Partial, Fragments(analyzed).State);
         Assert.Equal("samples-unattributed", Fragments(analyzed).Reason);
+        // The media data those samples occupy is unaccounted for, so its layout was not judged either.
+        Assert.Equal((CoverageState.Partial, "index-incomplete"), (analyzed.Coverage("chunk-layout").State, analyzed.Coverage("chunk-layout").Reason));
     }
 
     [Fact]
@@ -624,6 +628,7 @@ public sealed class FragmentIndexTests
     private sealed class CancelAfterReads(IMediaSource inner, int reads, CancellationTokenSource cancel) : IMediaSource
     {
         private int count;
+        public int Reads => count;
         public string Path => inner.Path;
         public long Length => inner.Length;
         public int Read(long offset, Span<byte> destination)
@@ -912,5 +917,129 @@ public sealed class FragmentIndexTests
         // The sweep crosses the point where the run entries fit but the samples do not, and the point where both fit.
         Assert.Contains(states, s => s.Samples == 0);
         Assert.Contains(states, s => s.Samples == 4);
+    }
+
+    [Fact]
+    public void Track_runs_count_against_the_per_track_chunk_limit()
+    {
+        var analyzed = TestPipeline.Run(File(Init(), [new Traf()], [new Traf()], [new Traf()]), limits: new IndexLimits(MaxChunksPerTrack: 1));
+        var result = analyzed.Index.Tracks[0];
+
+        Assert.Equal((2, 1), (result.Index.Count, result.Index.ChunkCount));
+        Assert.Equal(6, result.Index.DeclaredCount);
+        Assert.Equal((CoverageState.Partial, "chunk-cap"), (result.Coverage.State, result.Coverage.Reason));
+        Assert.Equal(CoverageState.Partial, Fragments(analyzed).State);
+        Assert.NotEqual(CoverageState.Complete, analyzed.Coverage("chunk-layout").State);
+    }
+
+    [Fact]
+    public void Time_tables_of_moov_that_list_samples_its_empty_size_table_does_not_have_are_reported()
+    {
+        // stts: version/flags, one entry, 3 samples of 512 ticks; stsz and stco of the initialization track stay empty.
+        byte[] stts = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 2, 0];
+        var inconsistent = TestPipeline.Run(File(Init(stts: stts), [new Traf()]));
+        var consistent = TestPipeline.Run(File(Init(), [new Traf()]));
+
+        var finding = IndexFinding(inconsistent, TableRules.SttsCountMismatch.Id);
+        Assert.Contains("stts accounts for 3 samples but the track has 0", finding.Message);
+        Assert.Equal(2, Track(inconsistent).Count);
+        Assert.DoesNotContain(TableRules.SttsCountMismatch.Id, IndexRules(consistent));
+    }
+
+    [Fact]
+    public void Reading_the_movie_level_boxes_of_a_fragmented_file_polls_the_budget_and_cancellation()
+    {
+        // Twenty segment type boxes, each on pages of its own, come before the only fragment.
+        var styp = TestFiles.Box("styp", [.. "isom"u8, 0, 0, 0, 0, .. new byte[8192]]);
+        var prefix = Init();
+        for (var i = 0; i < 20; i++) prefix = TestFiles.Join(prefix, styp);
+        var bytes = File(prefix, [new Traf()]);
+
+        var starved = new AnalysisBudget(TimeSpan.FromMinutes(1), 1, long.MaxValue, default);
+        var result = IndexOnly(bytes, starved);
+        Assert.Equal("read-budget", result.Coverage.Single(c => c.Scope == FragmentIndexer.Scope).Reason);
+        Assert.True(starved.ReadBytes < 2 * 8192, $"read {starved.ReadBytes} bytes after the budget ran out");
+
+        using var cancel = new CancellationTokenSource();
+        using var raw = new MemoryMediaSource(bytes);
+        var unlimited = AnalysisBudget.Unlimited();
+        var scan = BoxScanner.Scan(raw, unlimited, new FindingSink());
+        var movie = MovieParser.Parse(raw, scan.Tree, unlimited, new FindingSink()).Movie;
+        var source = new CancelAfterReads(raw, 2, cancel);
+        Assert.ThrowsAny<OperationCanceledException>(() => IndexStage.Run(movie, scan.Tree, source, AnalysisBudget.Unlimited(cancel.Token)));
+        Assert.True(source.Reads <= 3, $"{source.Reads} reads were made, most of them after the cancellation");
+    }
+
+    [Fact]
+    public void Details_of_samples_and_runs_without_a_declared_sample_entry_offer_no_bytes_of_this_file()
+    {
+        var init = Renamed(Init(), "trex", "free");
+        var flagged = new Traf { DefaultFlags = SyncFlags };
+        using var opened = Snapshots.Keep(File(init, [flagged], [flagged with { Description = 1 }]));
+        var details = new Mp4Enterprise.Engine.Details.DetailsBuilder(opened.Snapshot, opened.Source);
+
+        Assert.Null(details.Build(new(EntityKey.Sample(1, 1))).Bytes);
+        Assert.Null(details.Build(new(EntityKey.Chunk(1, 1))).Bytes);
+        // The run whose sample entry is declared still points at its bytes.
+        Assert.NotNull(details.Build(new(EntityKey.Sample(1, 3))).Bytes);
+        Assert.NotNull(details.Build(new(EntityKey.Chunk(1, 2))).Bytes);
+    }
+
+    [Fact]
+    public void Surplus_stts_entries_of_an_initialization_track_stay_as_evidence_but_add_no_duration()
+    {
+        // moov: stts lists 3 samples of 512 ticks, but the track has none there. Fragment: 2 samples of 512 ticks at 12800 Hz.
+        byte[] stts = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 2, 0];
+        var bytes = File(Init(stts: stts), [new Traf()]);
+        var clean = TestPipeline.Run(File(Init(), [new Traf()]));
+        var analyzed = TestPipeline.Run(bytes);
+        var stats = analyzed.Index.Tracks[0].Stats;
+
+        // The table's own totals are kept...
+        Assert.Equal((3UL, (UInt128)1536), (stats.SttsSamples, stats.SttsDuration));
+        Assert.Equal((3UL, (UInt128)1536), (stats.SttsSurplusSamples, stats.SttsSurplusDuration));
+        // ...and none of it is media: the track lasts what its two fragment samples last.
+        Assert.Equal((0UL, (UInt128)0), (stats.SttsAppliedSamples, stats.SttsAppliedDuration));
+        Assert.Equal((2UL, (UInt128)1024), (stats.TimedSamples, stats.TotalDuration));
+        Assert.Equal([0L, 512], Enumerable.Range(0, 2).Select(Track(analyzed).Dts));
+        Assert.Equal(clean.ValidationRules, analyzed.ValidationRules);
+
+        using var opened = Snapshots.Keep(bytes);
+        var statistics = opened.Snapshot.StatisticsOf(1)!;
+        Assert.Equal(0.08, statistics.DurationSeconds, 6);
+        Assert.Equal(200 * 8 / 0.08, statistics.AverageBitrate!.Value, 3);
+        var page = new Mp4Enterprise.Engine.Details.DetailsBuilder(opened.Snapshot, opened.Source).Build(new(EntityKey.Track(1)));
+        var text = string.Join("\n", page.Document.Rows.Select(f => f.Path + "=" + f.Raw + " | " + f.Meaning));
+        Assert.Contains("track.stts_total=0.12 s", text);
+        Assert.Contains("3 samples more than the track has", text);
+    }
+
+    [Fact]
+    public void Surplus_ctts_entries_of_an_initialization_track_stay_as_evidence_but_are_not_offsets_of_samples()
+    {
+        // moov: ctts (version 1) lists 3 samples with an offset of -512, but the track has none there. Fragment: 2 samples without offsets.
+        byte[] ctts = [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 3, 0xFF, 0xFF, 0xFE, 0x00];
+        var bytes = File(Init(ctts: ctts), [new Traf()]);
+        var clean = TestPipeline.Run(File(Init(), [new Traf()]));
+        var analyzed = TestPipeline.Run(bytes);
+        var stats = analyzed.Index.Tracks[0].Stats;
+
+        // The table's own totals are kept...
+        Assert.Equal((3UL, -512, -512, 3UL), (stats.CttsSamples, stats.CttsMin, stats.CttsMax, stats.CttsNegativeSamples));
+        Assert.Equal((3UL, -512, -512), (stats.CttsSurplusSamples, stats.CttsSurplusMin, stats.CttsSurplusMax));
+        // ...and none of it belongs to a sample: the track has no composition offsets at all.
+        Assert.Equal((0UL, 0UL), (stats.CttsAppliedSamples, stats.CttsAppliedNegativeSamples));
+        Assert.False(stats.HasCompositionOffsets);
+        Assert.Equal((0, 0), (stats.CompositionMin, stats.CompositionMax));
+        Assert.Equal([0, 0], Enumerable.Range(0, 2).Select(Track(analyzed).CompositionOffset));
+        Assert.Contains(analyzed.Index.Findings.Items, f => f.RuleId == TableRules.CttsCountMismatch.Id && f.Message.Contains("describe no sample"));
+        Assert.Equal(clean.ValidationRules, analyzed.ValidationRules);
+
+        using var opened = Snapshots.Keep(bytes);
+        var page = new Mp4Enterprise.Engine.Details.DetailsBuilder(opened.Snapshot, opened.Source).Build(new(EntityKey.Track(1)));
+        var text = string.Join("\n", page.Document.Rows.Select(f => f.Path + "=" + f.Raw + " | " + f.Meaning));
+        Assert.Contains("track.ctts_total=3 samples, offsets -512 to -512 ticks", text);
+        Assert.Contains("3 samples more than the track has", text);
+        Assert.Contains("3 of them negative", text);
     }
 }

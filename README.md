@@ -136,7 +136,8 @@ is not implemented; logs can contain local paths and should be handled according
   description index have no sample entry: their bytes are not examined and, since
   the data reference is unknown, their positions and layout are not judged
   (`sample-entry-unknown`); `fragment.missing-default` reports both. A budget that runs out during the last
-  run still yields partial coverage. Decode time that goes back keeps a separate,
+  run still yields partial coverage, track runs count against the per-track chunk
+  limit (`chunk-cap`), and samples of an unknown track leave chunk layout partial. Decode time that goes back keeps a separate,
   reachable Media-view second.
   Not covered: sample groups/sync from traf
   sbgp/sgpd, sidx/mfra cross-checks, encryption (senc/saiz/saio), `imda`/external

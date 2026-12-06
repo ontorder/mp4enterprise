@@ -47,7 +47,7 @@ internal static class TableRules
 
     public static readonly RuleInfo CttsCountMismatch = new("table.ctts-count-mismatch", Severity.Warning, FindingBasis.Spec,
         "Composition offsets do not cover exactly the samples of the track",
-        "The composition-offset table (ctts) accounts for a different number of samples than the sample size table. Samples without an entry are treated as having no offset, which puts reordered (B) frames in the wrong presentation order.",
+        "The composition-offset table (ctts) accounts for a different number of samples than the sample size table. Samples without an entry are treated as having no offset, which puts reordered (B) frames in the wrong presentation order. Entries beyond the last sample describe no sample: they are listed as evidence and take no part in the checks of composition times.",
         "Compare with the durations table; the two normally cover the same samples.")
     { Source = new("ISO/IEC 14496-12", "Composition Time to Sample Box"), MinSeverity = Severity.Info, MaxSeverity = Severity.Warning };
 

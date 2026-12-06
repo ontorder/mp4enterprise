@@ -116,6 +116,8 @@ internal static class DetailsHelp
         tool.Add("sample.description", "Which entry of the sample description box (stsd) describes how this sample is encoded.");
         tool.Add("sample.sync", "Whether decoding can start at this sample, from the sync sample table (stss) or, in a movie fragment, from the sample flags of trun, tfhd or trex. Not declared means none of them gives flags for the sample.");
         tool.Add("sample.kind", "The type of the picture or frame as read from the bitstream: IDR and I are intra pictures, P and B are predicted. Audio frames are not classified. Not examined means the bitstream stage did not read the sample.");
+        tool.Add("track.stts_total", "The raw total of the decoding time table (stts), shown only when the table lists more samples than the track has. The surplus entries are evidence of an inconsistent table; they are not counted as duration of the track.");
+        tool.Add("track.ctts_total", "The raw totals of the composition offset table (ctts), shown only when the table lists more samples than the track has. The surplus offsets are evidence of an inconsistent table; they belong to no sample and are not used to judge the track's composition times.");
         tool.Add("chunk.number", "Chunks are numbered from 1 in the order of the chunk offset table.");
         tool.Add("chunk.offset", "Where the chunk starts in the file, from the chunk offset table (stco or co64).");
         tool.Add("chunk.first_sample", "The number of the first sample stored in the chunk.");

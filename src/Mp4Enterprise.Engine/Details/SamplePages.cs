@@ -73,8 +73,7 @@ internal static class SamplePage
 
         RecordCovering(snapshot, ordinal, i, recorder);
         recorder.Section("Data");
-        var entryChunk = index.ChunkOf(i);
-        if (entryChunk >= 0 && entryChunk < index.ChunkCount && (index.Chunk(entryChunk).Assumed & RunAssumptions.Description) != 0)
+        if ((index.AssumptionsOf(i) & RunAssumptions.Description) != 0)
             recorder.Note("No sample entry is declared for this sample, so the data reference that says which file holds its bytes is unknown. The bytes at this offset of this file are not shown as the sample's.");
         else if (context.CanRead) HexPreview.Record(context, recorder, offset, size, PreviewBytes);
         else recorder.Note(context.ReadProblem);
@@ -90,7 +89,8 @@ internal static class SamplePage
             StatusText = context.ReadProblem,
             Findings = related.Items,
             FindingsOmitted = related.Omitted,
-            Bytes = SamplePlacement.Clamp(context, offset, size)
+            // Without a declared sample entry the data reference is unknown: no range of this file is presented as the sample.
+            Bytes = (index.AssumptionsOf(i) & RunAssumptions.Description) != 0 ? null : SamplePlacement.Clamp(context, offset, size)
         };
     }
 
@@ -226,7 +226,7 @@ internal static class ChunkPage
         {
             Findings = related.Items,
             FindingsOmitted = related.Omitted,
-            Bytes = size is { } length ? SamplePlacement.Clamp(context, chunk.Offset, length) : null
+            Bytes = size is { } length && (chunk.Assumed & RunAssumptions.Description) == 0 ? SamplePlacement.Clamp(context, chunk.Offset, length) : null
         };
     }
 }

@@ -91,6 +91,25 @@ internal static class TrackPage
         ? "without an edit list the track plays from the first sample"
         : "the elst box maps the movie timeline onto the media: an empty first edit delays the start, a first edit inside the media trims it (encoder delay, audio priming)";
 
+    /// <summary>The raw stts total, shown as evidence when the table lists more samples than the track has; it is never the track's duration.</summary>
+    private static void RecordSttsTotal(TrackModel track, TableStats? statsOfIndex, FieldRecorder recorder)
+    {
+        if (statsOfIndex is not { SttsSurplusSamples: > 0 } raw) return;
+        recorder.Field("track.stts_total", "stts table total",
+            track.TimeScale == 0 ? Fmt.Dec128(raw.SttsDuration) + " ticks" : Fmt.Seconds128(raw.SttsDuration, track.TimeScale),
+            $"what the stts table adds up to as stored: {Fmt.Dec(raw.SttsSamples)} samples, {Fmt.Dec128(raw.SttsDuration)} ticks. It lists {Fmt.Dec(raw.SttsSurplusSamples)} samples more than the track has ({Fmt.Dec128(raw.SttsSurplusDuration)} ticks); those entries describe no sample and are not part of the track's duration");
+    }
+
+    /// <summary>The raw ctts totals, shown as evidence when the table lists more samples than the track has; the surplus offsets belong to no sample.</summary>
+    private static void RecordCttsTotal(TableStats? statsOfIndex, FieldRecorder recorder)
+    {
+        if (statsOfIndex is not { CttsSurplusSamples: > 0 } raw) return;
+        var negative = raw.CttsSurplusNegativeSamples > 0 ? $", {Fmt.Dec(raw.CttsSurplusNegativeSamples)} of them negative" : "";
+        recorder.Field("track.ctts_total", "ctts table total",
+            $"{Fmt.Dec(raw.CttsSamples)} samples, offsets {Fmt.Dec(raw.CttsMin)} to {Fmt.Dec(raw.CttsMax)} ticks",
+            $"what the ctts table holds as stored. It lists {Fmt.Dec(raw.CttsSurplusSamples)} samples more than the track has, with offsets from {Fmt.Dec(raw.CttsSurplusMin)} to {Fmt.Dec(raw.CttsSurplusMax)} ticks{negative}; those entries describe no sample and take no part in the checks of the track's composition times");
+    }
+
     private static void RecordSamples(TrackModel track, TrackStatistics? stats, ITrackIndex? index, TableStats? statsOfIndex, FieldRecorder recorder)
     {
         recorder.Section("Samples");
@@ -99,6 +118,8 @@ internal static class TrackPage
             recorder.Note(statsOfIndex is { Fragments: > 0 } ? "The track fragments of this track list no samples that could be indexed."
                 : track.Tables.IsEmpty ? "The track has no sample tables, so it holds no samples."
                 : "The sample tables describe no samples; in a fragmented movie the samples are in the fragments, and this file holds none for the track.");
+            RecordSttsTotal(track, statsOfIndex, recorder);
+            RecordCttsTotal(statsOfIndex, recorder);
             return;
         }
 
@@ -113,7 +134,9 @@ internal static class TrackPage
             ? $"samples are stored in runs: {Fmt.Dec(statsOfIndex!.FragmentRuns)} track runs (trun) in {Fmt.Dec(statsOfIndex.Fragments)} track fragments hold {Fmt.Dec(fragmentSamples)} of the samples; the rest, if any, sit in chunks of the moov tables"
             : "samples are stored in runs called chunks; interleaving writers alternate chunks of different tracks");
         recorder.Field("track.bytes", "Sample data", Fmt.Size((long)Math.Min(stats.Bytes, long.MaxValue)), "the sum of all sample sizes");
-        recorder.Field("track.duration", "Duration", CellText.Clock(stats.DurationSeconds), "the sum of the sample durations (stts), before edits are applied");
+        recorder.Field("track.duration", "Duration", CellText.Clock(stats.DurationSeconds), "the sum of the durations of the track's samples (stts and track runs), before edits are applied");
+        RecordSttsTotal(track, statsOfIndex, recorder);
+        RecordCttsTotal(statsOfIndex, recorder);
         recorder.Field("track.rate", "Rate", RateText(stats), RateMeaning(stats));
         if (stats.AverageBitrate is { } average)
             recorder.Field("track.bitrate", "Average bitrate", CellText.Bitrate(average), "sample data divided by duration; container overhead is not counted");

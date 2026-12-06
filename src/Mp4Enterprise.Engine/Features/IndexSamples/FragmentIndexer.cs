@@ -94,17 +94,20 @@ internal sealed class FragmentIndexer
 
         var trex = ReadTrex();
         ReadMehd();
+        cmaf = DeclaresCmaf();
         foreach (var result in tracks)
         {
             var state = new TrackState(result, trex.GetValueOrDefault(result.Track.TrackId));
             states.Add(state);
             byId.TryAdd(result.Track.TrackId, state);
         }
-        cmaf = DeclaresCmaf();
+        // The budget may have run out while the movie-level boxes were read, before any track state existed to be told.
+        if (budgetCut) Cut();
 
         uint? previousSequence = null;
         foreach (var moof in tree.TopLevel())
         {
+            if (budgetCut) break;
             if (tree[moof].TypeCode != Fcc.Moof) continue;
             if (budget.ShouldStop())
             {
@@ -138,6 +141,7 @@ internal sealed class FragmentIndexer
         if (mvex < 0) return map;
         foreach (var index in tree.FindChildren(mvex, "trex"))
         {
+            if (Exhausted()) break;
             var node = tree[index];
             if (node.IsCut) continue;
             var info = TrexBox.Parse(ReadSmall(node), Quiet(node));
@@ -151,7 +155,7 @@ internal sealed class FragmentIndexer
     {
         var mvex = tree.FindChild(movie.MoovBoxIndex, "mvex");
         var index = mvex < 0 ? -1 : tree.FindChild(mvex, "mehd");
-        if (index < 0 || tree[index].IsCut) return;
+        if (index < 0 || tree[index].IsCut || Exhausted()) return;
         var node = tree[index];
         mehd = MehdBox.Parse(ReadSmall(node), Quiet(node));
         mehdBox = index;
@@ -164,6 +168,7 @@ internal sealed class FragmentIndexer
         {
             var node = tree[index];
             if (node.TypeCode != Fcc.Styp || node.IsCut) continue;
+            if (Exhausted()) return false;
             var payload = new byte[(int)Math.Min(node.PayloadSize, MaxBrandPayload)];
             if (payload.Length > 0) pages.ReadExact(node.PayloadOffset, payload);
             for (var at = 0; at + 4 <= payload.Length; at += 4)
@@ -492,7 +497,14 @@ internal sealed class FragmentIndexer
         var lostBefore = !state.ClockKnown;
         // The run's entry is secured before its samples: it carries what the file does not declare about them, so a sample is
         // never indexed without it.
-        if (start is not null && timed && state.ClockKnown && !state.Stopped && available > 0 && !index.TryReserveChunk())
+        var indexable = start is not null && timed && state.ClockKnown && !state.Stopped && available > 0;
+        // A track run takes one of the chunk entries the per-track limit allows, like a chunk of the moov tables.
+        if (indexable && index.ChunkCount >= limits.MaxChunksPerTrack)
+        {
+            state.Stop("chunk-cap", $"Only the first {Fmt.Dec(limits.MaxChunksPerTrack)} chunks and track runs of the track were indexed.");
+            indexable = false;
+        }
+        if (indexable && !index.TryReserveChunk())
             state.Stop("state-budget", "There was not enough analysis memory to index every fragment run.");
         if (start is not null && timed && state.ClockKnown && !state.Stopped)
         {
@@ -746,6 +758,7 @@ internal sealed class FragmentIndexer
         long total = 0;
         foreach (var trun in tree.FindChildren(traf, "trun"))
         {
+            if (Exhausted()) break;
             var head = ReadSmall(tree[trun]);
             if (head.Length >= 8) total += BinaryPrimitives.ReadUInt32BigEndian(head.AsSpan(4));
         }
@@ -779,6 +792,15 @@ internal sealed class FragmentIndexer
     }
 
     private static BoxContext Quiet(BoxNode node) => new(node.PayloadOffset, node.Key, null, null);
+
+    /// <summary>Polls the budget (and cancellation) before a read outside the per-fragment loops; true when the stage must stop.</summary>
+    private bool Exhausted()
+    {
+        if (budgetCut) return true;
+        if (!budget.ShouldStop()) return false;
+        Cut();
+        return true;
+    }
 
     private void Cut()
     {

@@ -54,19 +54,57 @@ internal sealed record TableStats
 
     public bool HasStts { get; init; }
     public long SttsEntries { get; init; }
+
+    // Raw stts totals: every entry the table holds, kept as evidence of what the table says. They are not the duration of
+    // the media when the table lists more samples than the track has; use the applied totals for that.
+    /// <summary>Samples all stts entries account for, surplus ones included.</summary>
     public ulong SttsSamples { get; init; }
+    /// <summary>Sum of count * delta over all stts entries, surplus ones included (ticks).</summary>
     public UInt128 SttsDuration { get; init; }
     public ulong SttsZeroDeltaSamples { get; init; }
     public uint SttsMaxDelta { get; init; }
 
+    // Applied stts totals: only the part of the table that corresponds to samples the track has (the first samples, up to
+    // the count of the size table; none for the moov of a fragmented track without samples). A track without a size table
+    // has no count to hold the table against, so everything applies.
+    /// <summary>Samples of the track that stts gives a duration to.</summary>
+    public ulong SttsAppliedSamples { get; init; }
+    /// <summary>Sum of the durations of those samples (ticks): the duration of the moov samples.</summary>
+    public UInt128 SttsAppliedDuration { get; init; }
+    public ulong SttsAppliedZeroDeltaSamples { get; init; }
+    public uint SttsAppliedMaxDelta { get; init; }
+    /// <summary>Samples stts lists beyond those the track has; their durations are in <see cref="SttsDuration"/> only.</summary>
+    public ulong SttsSurplusSamples => SttsSamples - SttsAppliedSamples;
+    public UInt128 SttsSurplusDuration => SttsDuration - SttsAppliedDuration;
+
     public bool HasCtts { get; init; }
     public byte CttsVersion { get; init; }
     public long CttsEntries { get; init; }
+
+    // Raw ctts totals: every entry the table holds, kept as evidence of what the table says. Entries beyond the samples the
+    // track has describe no sample; nothing about the track's composition times is concluded from them.
+    /// <summary>Samples all ctts entries account for, surplus ones included.</summary>
     public ulong CttsSamples { get; init; }
     public int CttsMin { get; init; }
     public int CttsMax { get; init; }
     public ulong CttsNegativeSamples { get; init; }
     public ulong CttsWrappedSamples { get; init; }
+
+    // Applied ctts totals: only the part of the table that corresponds to samples the track has (same limit as for stts).
+    /// <summary>Samples of the track that ctts gives a composition offset to.</summary>
+    public ulong CttsAppliedSamples { get; init; }
+    /// <summary>Smallest and largest offset among those samples; 0 when there are none.</summary>
+    public int CttsAppliedMin { get; init; }
+    public int CttsAppliedMax { get; init; }
+    public ulong CttsAppliedNegativeSamples { get; init; }
+    public ulong CttsAppliedWrappedSamples { get; init; }
+    /// <summary>Samples ctts lists beyond those the track has; their offsets are in the raw totals and the surplus range only.</summary>
+    public ulong CttsSurplusSamples => CttsSamples - CttsAppliedSamples;
+    /// <summary>Smallest and largest offset among the surplus entries; 0 when there are none.</summary>
+    public int CttsSurplusMin { get; init; }
+    public int CttsSurplusMax { get; init; }
+    public ulong CttsSurplusNegativeSamples => CttsNegativeSamples - CttsAppliedNegativeSamples;
+    public ulong CttsSurplusWrappedSamples => CttsWrappedSamples - CttsAppliedWrappedSamples;
 
     public bool HasStss { get; init; }
     public long StssEntries { get; init; }
@@ -102,15 +140,19 @@ internal sealed record TableStats
 
     // ---- moov tables and fragments together ----
 
-    /// <summary>Samples that carry a duration: those stts accounts for plus the indexed fragment samples.</summary>
-    public ulong TimedSamples => SttsSamples + (ulong)Math.Max(FragmentSamples, 0);
-    /// <summary>Sum of all sample durations (stts plus fragment runs), in media ticks.</summary>
-    public UInt128 TotalDuration => SttsDuration + FragmentDuration;
-    public ulong ZeroDurationSamples => SttsZeroDeltaSamples + FragmentZeroDurationSamples;
-    public bool HasCompositionOffsets => HasCtts || FragmentHasComposition;
+    /// <summary>Samples that carry a duration: the track's samples stts covers plus the indexed fragment samples. Surplus stts entries are not samples.</summary>
+    public ulong TimedSamples => SttsAppliedSamples + (ulong)Math.Max(FragmentSamples, 0);
+    /// <summary>Sum of the durations of the track's samples (applied stts plus fragment runs), in media ticks. Surplus stts entries add nothing.</summary>
+    public UInt128 TotalDuration => SttsAppliedDuration + FragmentDuration;
+    public ulong ZeroDurationSamples => SttsAppliedZeroDeltaSamples + FragmentZeroDurationSamples;
+    /// <summary>Samples the tables of moov have: the count of the size table (declared, or stored when that is larger).</summary>
+    public ulong MoovSamples => (ulong)Math.Max(Math.Max(DeclaredSamples, AvailableSamples), 0);
+    /// <summary>At least one sample of the track has a composition offset. A ctts whose entries all lie beyond the track's samples gives none.</summary>
+    public bool HasCompositionOffsets => CttsAppliedSamples > 0 || FragmentHasComposition;
     /// <summary>
-    /// Smallest composition offset of the track. Samples without one (moov samples without ctts, fragment runs without the field)
-    /// count as 0 once any sample has an offset, so a mix of explicit and implicit offsets is judged like any other range.
+    /// Smallest composition offset of the track's samples. Samples without one (moov samples ctts does not reach, fragment runs
+    /// without the field) count as 0 once any sample has an offset, so a mix of explicit and implicit offsets is judged like any
+    /// other range. Surplus ctts entries take no part.
     /// </summary>
     public int CompositionMin => CompositionRange().Min;
     public int CompositionMax => CompositionRange().Max;
@@ -119,9 +161,9 @@ internal sealed record TableStats
     {
         if (!HasCompositionOffsets) return (0, 0);
         int min = int.MaxValue, max = int.MinValue;
-        if (HasCtts) { min = CttsMin; max = CttsMax; }
+        if (CttsAppliedSamples > 0) { min = CttsAppliedMin; max = CttsAppliedMax; }
         if (FragmentHasComposition) { min = Math.Min(min, FragmentCompositionMin); max = Math.Max(max, FragmentCompositionMax); }
-        if (FragmentImplicitZero || (!HasCtts && SttsSamples > 0)) { min = Math.Min(min, 0); max = Math.Max(max, 0); }
+        if (FragmentImplicitZero || MoovSamples > CttsAppliedSamples) { min = Math.Min(min, 0); max = Math.Max(max, 0); }
         return (min, max);
     }
 }

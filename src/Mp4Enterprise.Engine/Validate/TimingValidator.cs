@@ -73,20 +73,21 @@ internal static class TimingValidator
         var stats = result.Stats;
         var scale = track.TimeScale;
 
-        if (timedMedia && stats.SttsMaxDelta >= HugeDelta && track.Tables.Stts is { } stts)
+        if (timedMedia && stats.SttsAppliedMaxDelta >= HugeDelta && track.Tables.Stts is { } stts)
             sink.Report(TimeRules.HugeDelta, EntityKey.Box(stts.BoxIndex),
-                $"A sample of the {track.Name} lasts {Fmt.Dec(stats.SttsMaxDelta)} ticks ({Fmt.Seconds(stats.SttsMaxDelta, scale)}); a value that large is a corrupt entry, not a frame duration.",
-                evidence: [new("max-delta", Fmt.Dec(stats.SttsMaxDelta)), new("time-scale", Fmt.Dec(scale))]);
+                $"A sample of the {track.Name} lasts {Fmt.Dec(stats.SttsAppliedMaxDelta)} ticks ({Fmt.Seconds(stats.SttsAppliedMaxDelta, scale)}); a value that large is a corrupt entry, not a frame duration.",
+                evidence: [new("max-delta", Fmt.Dec(stats.SttsAppliedMaxDelta)), new("time-scale", Fmt.Dec(scale))]);
 
-        if (stats.CttsWrappedSamples > 0 && track.Tables.Ctts is { } wrapped)
+        // Only the offsets of samples the track has are judged; surplus ctts entries are reported by the count mismatch alone.
+        if (stats.CttsAppliedWrappedSamples > 0 && track.Tables.Ctts is { } wrapped)
             sink.Report(TimeRules.CttsV0Signed, EntityKey.Box(wrapped.BoxIndex),
-                $"{Fmt.Dec(stats.CttsWrappedSamples)} samples of this version 0 composition offset table have an offset of 2^31 or more; they were read as negative numbers (the smallest is {Fmt.Dec(stats.CttsMin)} ticks, {Fmt.Seconds(stats.CttsMin, scale)}).",
-                evidence: [new("wrapped-samples", Fmt.Dec(stats.CttsWrappedSamples)), new("smallest-offset", Fmt.Dec(stats.CttsMin))]);
+                $"{Fmt.Dec(stats.CttsAppliedWrappedSamples)} samples of this version 0 composition offset table have an offset of 2^31 or more; they were read as negative numbers (the smallest is {Fmt.Dec(stats.CttsAppliedMin)} ticks, {Fmt.Seconds(stats.CttsAppliedMin, scale)}).",
+                evidence: [new("wrapped-samples", Fmt.Dec(stats.CttsAppliedWrappedSamples)), new("smallest-offset", Fmt.Dec(stats.CttsAppliedMin))]);
 
-        if (stats.CttsVersion >= 1 && stats.CttsNegativeSamples > 0 && track.Tables.Ctts is { } negative)
+        if (stats.CttsVersion >= 1 && stats.CttsAppliedNegativeSamples > 0 && track.Tables.Ctts is { } negative)
             sink.Report(TimeRules.NegativeCompositionOffset, EntityKey.Box(negative.BoxIndex),
-                $"{Fmt.Dec(stats.CttsNegativeSamples)} samples have a negative composition offset, down to {Fmt.Dec(stats.CttsMin)} ticks ({Fmt.Seconds(stats.CttsMin, scale)}).",
-                evidence: [new("negative-samples", Fmt.Dec(stats.CttsNegativeSamples)), new("smallest-offset", Fmt.Dec(stats.CttsMin))]);
+                $"{Fmt.Dec(stats.CttsAppliedNegativeSamples)} samples have a negative composition offset, down to {Fmt.Dec(stats.CttsAppliedMin)} ticks ({Fmt.Seconds(stats.CttsAppliedMin, scale)}).",
+                evidence: [new("negative-samples", Fmt.Dec(stats.CttsAppliedNegativeSamples)), new("smallest-offset", Fmt.Dec(stats.CttsAppliedMin))]);
     }
 
     /// <summary>The per-sample checks. True when the analysis budget cut the scan short.</summary>
@@ -214,10 +215,12 @@ internal static class TimingValidator
         var stats = result.Stats;
         var tree = context.Tree;
 
-        if (track.Media is { TimeScale: > 0 } media && stats.HasStts && stats.SttsSamples > 0)
+        // Durations are compared with what the track's own samples add up to; stts entries beyond its samples are reported by
+        // the index (table.stts-count-mismatch) and are not media.
+        if (track.Media is { TimeScale: > 0 } media && stats.HasStts && stats.SttsAppliedSamples > 0)
         {
             var scale = media.TimeScale;
-            var sum = stats.SttsDuration;
+            var sum = stats.SttsAppliedDuration;
             var at = DurationOffset(tree, media.BoxIndex, 16, 24, media.Version);
             if (media.Duration == 0 || media.DurationUnknown)
             {
@@ -229,7 +232,7 @@ internal static class TimingValidator
             else
             {
                 var declared = (UInt128)media.Duration;
-                var samples = (UInt128)stats.SttsSamples;
+                var samples = (UInt128)stats.SttsAppliedSamples;
                 var average = (sum + samples - 1) / samples;
                 var tolerance = UInt128.Max((UInt128)ToleranceTicks, average);
                 var difference = declared > sum ? declared - sum : sum - declared;
@@ -265,10 +268,10 @@ internal static class TimingValidator
         else
         {
             var mediaScale = track.TimeScale;
-            if (mediaScale == 0 || !stats.HasStts || stats.SttsSamples == 0) return;
-            var samples = (UInt128)stats.SttsSamples;
-            var average = (stats.SttsDuration + samples - 1) / samples;
-            if (!TryRescale(stats.SttsDuration, movieScale, mediaScale, out expected)) return;
+            if (mediaScale == 0 || !stats.HasStts || stats.SttsAppliedSamples == 0) return;
+            var samples = (UInt128)stats.SttsAppliedSamples;
+            var average = (stats.SttsAppliedDuration + samples - 1) / samples;
+            if (!TryRescale(stats.SttsAppliedDuration, movieScale, mediaScale, out expected)) return;
             if (!TryRescale(average, movieScale, mediaScale, out var oneSample)) return;
             tolerance = UInt128.Max((UInt128)ToleranceTicks, oneSample + 1);
             basis = "its sample durations convert to";
