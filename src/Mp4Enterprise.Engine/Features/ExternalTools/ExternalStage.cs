@@ -135,7 +135,10 @@ internal static class ExternalStage
         private readonly List<CoverageEntry> coverage = [];
         private readonly List<ToolRunRecord> runs = [];
         private readonly List<DecodeRecord> decodes = [];
-        private readonly Dictionary<IExternalTool, ToolAvailability> identified = new(ReferenceEqualityComparer.Instance);
+        /// <summary>What identifying a tool established, and whether it was given less time than a tool run may take because the analysis had less left.</summary>
+        private sealed record Identification(ToolAvailability Availability, bool CutShort);
+
+        private readonly Dictionary<IExternalTool, Identification> identified = new(ReferenceEqualityComparer.Instance);
         private List<StreamRecord> streams = [];
         private ProbeFormat? format;
         private bool cancelled;
@@ -149,7 +152,7 @@ internal static class ExternalStage
             {
                 Probe = plan.Probe,
                 Decode = plan.Decode,
-                Tools = Configured(plan).Select(tool => identified.TryGetValue(tool, out var known) ? known : NotIdentified(tool)).ToList(),
+                Tools = Configured(plan).Select(tool => identified.TryGetValue(tool, out var known) ? known.Availability : NotIdentified(tool)).ToList(),
                 Runs = runs,
                 Streams = streams,
                 Format = format,
@@ -180,7 +183,14 @@ internal static class ExternalStage
                 coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Skipped, missing.Reason) { Detail = missing.Detail });
                 return false;
             }
-            var identity = identified[prober].Identity!;
+            // Identifying the tool drew on the same time as the run that follows. When it used all that was left, no run starts.
+            if (Stop() is { } spent)
+            {
+                coverage.Add(new CoverageEntry(ProbeStage, 0, StreamsScope, CoverageState.Skipped, spent)
+                { Detail = $"FFprobe was identified, but it was not run ({spent.Replace('-', ' ')}): identifying it used the time the analysis had left." });
+                return false;
+            }
+            var identity = identified[prober].Availability.Identity!;
             Say(ProbeStage, 0, StageEventKind.Started, $"{Named(identity)}: listing the streams");
             var collector = new StreamCollector();
             var timeout = Allowance();
@@ -380,7 +390,7 @@ internal static class ExternalStage
                 { Detail = $"Nothing was decoded ({stop.Replace('-', ' ')}); FFmpeg was not started." });
                 return;
             }
-            Say(DecodeStage, 0, StageEventKind.Started, $"{Named(identified[decoder].Identity!)}: {(plan.Decode == DecodeMode.Full ? "full" : "sampled")} decode");
+            Say(DecodeStage, 0, StageEventKind.Started, $"{Named(identified[decoder].Availability.Identity!)}: {(plan.Decode == DecodeMode.Full ? "full" : "sampled")} decode");
             foreach (var track in movie.Tracks) coverage.Add(DecodeTrack(decoder, track));
             Say(DecodeStage, 0, StageEventKind.Finished, cancelled ? "Cancelled" : $"{Fmt(decodes.Count)} decode run(s)");
         }
@@ -615,17 +625,23 @@ internal static class ExternalStage
             return budget.TimeExpired ? "time-budget" : null;
         }
 
-        /// <summary>The time one tool run may take: the per-tool limit, or what is left of the analysis, whichever is shorter (never less than a second).</summary>
+        /// <summary>
+        /// The time the next identification or tool run may take: the per-tool limit, or what is left of the analysis,
+        /// whichever is shorter. Every step draws on the same remaining time and nothing is rounded up, so the time one
+        /// step used is not given to the next one again and the steps together cannot outlast the analysis.
+        /// </summary>
         private TimeSpan Allowance()
         {
             var remaining = budget.Remaining;
-            var allowed = remaining < plan.ToolTimeout ? remaining : plan.ToolTimeout;
-            return allowed < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : allowed;
+            return remaining < plan.ToolTimeout ? remaining : plan.ToolTimeout;
         }
+
+        /// <summary>A step given less than the per-tool limit was bounded by what the analysis had left, not by that limit.</summary>
+        private bool CutShort(TimeSpan timeout) => timeout < plan.ToolTimeout;
 
         private string Reason(ToolRun run, TimeSpan timeout) => run.End switch
         {
-            ToolEnd.TimedOut => timeout < plan.ToolTimeout ? "time-budget" : "tool-timeout",
+            ToolEnd.TimedOut => CutShort(timeout) ? "time-budget" : "tool-timeout",
             ToolEnd.Stalled => "tool-stalled",
             ToolEnd.Cancelled => "cancelled",
             ToolEnd.OutputLimit => "tool-output-limit",
@@ -642,7 +658,9 @@ internal static class ExternalStage
 
         private string Ended(ToolRun run, TimeSpan timeout) => run.End switch
         {
-            ToolEnd.TimedOut => $"was stopped at the time limit of {Num(timeout.TotalSeconds)} s",
+            ToolEnd.TimedOut => CutShort(timeout)
+                ? $"was stopped after {Num(timeout.TotalSeconds)} s, all the time the analysis had left"
+                : $"was stopped at the time limit of {Num(timeout.TotalSeconds)} s",
             ToolEnd.Stalled => $"was stopped after {Num(plan.StallTimeout.TotalSeconds)} s without progress",
             ToolEnd.Cancelled => "was cancelled",
             ToolEnd.OutputLimit => "wrote more output than this analysis accepts",
@@ -683,16 +701,21 @@ internal static class ExternalStage
         /// </summary>
         private (string Reason, string Detail)? Unusable(IExternalTool tool, string name)
         {
-            if (!identified.TryGetValue(tool, out var availability))
+            if (!identified.TryGetValue(tool, out var known))
             {
-                availability = tool.Identify(Allowance(), plan.StallTimeout, budget.Token);
-                identified.Add(tool, availability);
-                if (!availability.Available && availability.Reason == "cancelled") cancelled = true;
+                var allowed = Allowance();
+                known = new Identification(tool.Identify(allowed, plan.StallTimeout, budget.Token), CutShort(allowed));
+                identified.Add(tool, known);
+                if (!known.Availability.Available && known.Availability.Reason == "cancelled") cancelled = true;
             }
+            var availability = known.Availability;
             if (availability.Available) return null;
-            var reason = availability.Reason ?? "tool-unavailable";
-            return (reason, $"{name} at '{availability.Path}' cannot be used ({reason.Replace('-', ' ')})" +
-                (availability.Detail is { Length: > 0 } detail ? $": {detail}" : ".") + " The check did not run.");
+            var said = availability.Reason ?? "tool-unavailable";
+            // As for a run: a tool that ran out of time is held against the analysis when that is what shortened its time.
+            var reason = said == "tool-timeout" && known.CutShort ? "time-budget" : said;
+            return (reason, $"{name} at '{availability.Path}' cannot be used ({said.Replace('-', ' ')})" +
+                (availability.Detail is { Length: > 0 } detail ? $": {detail}" : ".") +
+                (reason == said ? "" : " That was all the time the analysis had left.") + " The check did not run.");
         }
 
         /// <summary>Why the records of an exit-zero probe run are not known to be all of them, or null when the output was understood to its end.</summary>

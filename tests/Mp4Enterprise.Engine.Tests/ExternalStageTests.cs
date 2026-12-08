@@ -1012,4 +1012,97 @@ public sealed class ExternalStageTests
         Assert.Empty(after.Identifications);
         Assert.Equal(["cancelled", "cancelled"], stopped.Coverage.Select(c => c.Reason));
     }
+
+    // ---- review round 3: identification and the runs after it share the time the analysis has left ----
+
+    private static AnalysisBudget TimeOnly(TimeSpan time) => new(time, long.MaxValue, long.MaxValue, default);
+
+    [Fact]
+    public void A_run_gets_only_what_identifying_its_tool_left_of_the_analysis_and_is_held_against_the_analysis()
+    {
+        var second = TimeSpan.FromSeconds(1);
+        FakeProber Listing(int identifyingMilliseconds) => new()
+        {
+            Streams = ExternalFakes.StreamsOf(Fixture),
+            Identifying = (_, _, _) =>
+            {
+                Thread.Sleep(identifyingMilliseconds);
+                return ExternalFakes.Available("ffprobe");
+            },
+            // The listing does not finish in the time it is given.
+            StreamsRun = ExternalFakes.Run("ffprobe.exe", ToolEnd.TimedOut)
+        };
+
+        // One second for the analysis and one second per tool run; identifying the tool takes a quarter of it.
+        var prober = Listing(250);
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Streams, Prober = prober, ToolTimeout = second }, budget: TimeOnly(second));
+
+        // The run is not given a second of its own on top: it gets what is left, and less than the tool limit.
+        var request = Assert.Single(prober.Requests);
+        Assert.InRange(request.Timeout, TimeSpan.FromTicks(1), TimeSpan.FromMilliseconds(750));
+        Assert.InRange(Assert.Single(prober.Identifications).Timeout, TimeSpan.FromMilliseconds(1), second);
+        // What stopped it was the analysis running out of time, not the tool limit.
+        var entry = Entry(result, "probe", "streams");
+        Assert.Equal((CoverageState.Partial, "time-budget", true), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Contains("all the time the analysis had left", entry.Detail);
+        Assert.True(result.Tools[0].Available);
+
+        // With time to spare, the same run gets the whole tool limit and is held against that limit.
+        var unhurried = Listing(0);
+        var limited = Run(new ExternalToolsPlan { Probe = ProbeMode.Streams, Prober = unhurried, ToolTimeout = second });
+        Assert.Equal(second, Assert.Single(unhurried.Requests).Timeout);
+        Assert.Equal((CoverageState.Partial, "tool-timeout"), (Entry(limited, "probe", "streams").State, Entry(limited, "probe", "streams").Reason));
+        Assert.Contains("was stopped at the time limit of 1 s", Entry(limited, "probe", "streams").Detail);
+    }
+
+    [Fact]
+    public void A_tool_whose_identification_used_all_the_time_that_was_left_is_not_run()
+    {
+        var prober = new FakeProber
+        {
+            Streams = ExternalFakes.StreamsOf(Fixture),
+            Identifying = (_, _, _) =>
+            {
+                Thread.Sleep(400);
+                return ExternalFakes.Available("ffprobe");
+            }
+        };
+        var decoder = new FakeDecoder();
+        var result = Run(new ExternalToolsPlan { Probe = ProbeMode.Packets, Decode = DecodeMode.Full, Prober = prober, Decoder = decoder, ToolTimeout = TimeSpan.FromSeconds(1) },
+            budget: TimeOnly(TimeSpan.FromMilliseconds(300)));
+
+        // The tool is known, and that is all: no run is started with time the analysis no longer has.
+        Assert.Empty(prober.Requests);
+        Assert.Empty(decoder.Identifications);
+        Assert.Empty(result.Runs);
+        var entry = Entry(result, "probe", "streams");
+        Assert.Equal((CoverageState.Skipped, "time-budget", true), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Contains("identifying it used the time the analysis had left", entry.Detail);
+        Assert.Equal([("ffprobe", true, (string?)null), ("ffmpeg", false, "not-identified")], result.Tools.Select(t => (t.Role, t.Available, t.Reason)));
+    }
+
+    [Fact]
+    public void A_tool_that_ran_out_of_time_identifying_itself_is_held_against_whichever_limit_cut_it_short()
+    {
+        FakeProber Slow() => new()
+        {
+            Streams = ExternalFakes.StreamsOf(Fixture),
+            Identifying = (timeout, _, _) => ExternalFakes.Missing("ffprobe", "tool-timeout", $"It did not answer within {timeout.TotalSeconds:0.#} s.")
+        };
+        var plan = new ExternalToolsPlan { Probe = ProbeMode.Streams, ToolTimeout = TimeSpan.FromSeconds(10) };
+
+        // Two seconds left of the analysis, ten allowed per tool: the analysis is what ran out.
+        var hurried = Slow();
+        var cut = Run(plan with { Prober = hurried }, budget: TimeOnly(TimeSpan.FromSeconds(2)));
+        Assert.InRange(Assert.Single(hurried.Identifications).Timeout, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2));
+        Assert.Equal((CoverageState.Skipped, "time-budget", true), (Entry(cut, "probe", "streams").State, Entry(cut, "probe", "streams").Reason, Entry(cut, "probe", "streams").Degrades));
+        Assert.Contains("That was all the time the analysis had left.", Entry(cut, "probe", "streams").Detail);
+        // The tool's own record keeps what happened to the tool.
+        Assert.Equal("tool-timeout", cut.Tools[0].Reason);
+
+        // The whole ten seconds: the tool limit is what ran out.
+        var whole = Run(plan with { Prober = Slow() });
+        Assert.Equal((CoverageState.Skipped, "tool-timeout"), (Entry(whole, "probe", "streams").State, Entry(whole, "probe", "streams").Reason));
+        Assert.DoesNotContain("the analysis had left", Entry(whole, "probe", "streams").Detail);
+    }
 }

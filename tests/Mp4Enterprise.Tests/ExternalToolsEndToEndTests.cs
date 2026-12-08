@@ -315,10 +315,10 @@ public sealed class ExternalToolsWorkerTests
         using var files = new TestFiles();
         using var tools = new FakeTools();
         tools.Write("streams.txt", OneAudioStream);
-        // Two seconds to answer "-version", with one second allowed for the analysis and one for any tool run.
+        // Two seconds to answer "-version", with one second allowed for any tool run and time to spare in the job.
         tools.Script("ffprobe", "pid ran.pid\noutfile streams.txt", version: "sleep 2000\n" + FakeTools.Version("ffprobe"));
         var options = new ExternalToolOptions { Probe = ProbeMode.Streams, ToolTimeoutSeconds = 1, StallSeconds = 1, Ffprobe = new() { Path = tools.Ffprobe } };
-        var job = await RunAsync(files, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 1 });
+        var job = await RunAsync(files, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 60 });
 
         Assert.Equal((2, InspectionState.Partial), (job.Exit, job.Report.Summary.State));
         var tool = Assert.Single(job.External.Tools);
@@ -326,6 +326,13 @@ public sealed class ExternalToolsWorkerTests
         Assert.Contains("within the 1 s allowed for identifying the tool", tool.Detail);
         var entry = Assert.Single(job.Coverage("probe"));
         Assert.Equal(("Skipped", "tool-timeout", true), (entry.State, entry.Reason, entry.Degrades));
+
+        // With one second for the whole job as well, it is the job's limit that cuts the identification short.
+        using var hurriedFiles = new TestFiles();
+        var hurried = await RunAsync(hurriedFiles, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 1 });
+        Assert.Equal((2, false, "tool-timeout"), (hurried.Exit, hurried.External.Tools[0].Available, hurried.External.Tools[0].Reason));
+        Assert.Equal(("Skipped", "time-budget", true), (hurried.Coverage("probe")[0].State, hurried.Coverage("probe")[0].Reason, hurried.Coverage("probe")[0].Degrades));
+        Assert.Empty(hurried.External.Runs);
         // The tool was never run on the file.
         Assert.Empty(job.External.Runs);
         Assert.False(File.Exists(tools.PathFor("ran.pid")));
@@ -338,6 +345,37 @@ public sealed class ExternalToolsWorkerTests
         var prompt = await RunAsync(promptFiles, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 1 });
         Assert.Equal((0, true), (prompt.Exit, Assert.Single(prompt.External.Tools).Available));
         Assert.Equal(("Complete", "complete"), (prompt.Coverage("probe")[0].State, prompt.Coverage("probe")[0].Reason));
+    }
+
+    [Fact]
+    public async Task Identifying_a_tool_and_running_it_share_the_job_time_limit()
+    {
+        using var files = new TestFiles();
+        using var tools = new FakeTools();
+        // The tool takes a moment to answer "-version" and then never finishes listing the streams.
+        tools.Script("ffprobe", "hang", version: "sleep 200\n" + FakeTools.Version("ffprobe"));
+        var options = new ExternalToolOptions { Probe = ProbeMode.Streams, ToolTimeoutSeconds = 1, Ffprobe = new() { Path = tools.Ffprobe } };
+
+        // One second for the job and one second per tool run: the listing gets what identification left of the job's second.
+        var job = await RunAsync(files, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 1 });
+        Assert.Equal((2, InspectionState.Partial), (job.Exit, job.Report.Summary.State));
+        Assert.True(Assert.Single(job.External.Tools).Available);
+        var run = Assert.Single(job.External.Runs);
+        Assert.Equal(("probe-streams", "TimedOut", null), (run.Purpose, run.End, run.ExitCode));
+        // It was stopped before a full second of its own had passed...
+        Assert.InRange(run.ElapsedMilliseconds, 1, 990);
+        // ...and what stopped it is reported as the job's time limit, not the tool's.
+        var entry = Assert.Single(job.Coverage("probe"));
+        Assert.Equal(("Partial", "time-budget", true), (entry.State, entry.Reason, entry.Degrades));
+        Assert.Contains("all the time the analysis had left", entry.Detail);
+
+        // The same tool in a job with time to spare is stopped at the tool limit and reported against it.
+        using var spareFiles = new TestFiles();
+        var spare = await RunAsync(spareFiles, "aac_only.m4a", options, limits: new InspectionLimits { TimeoutSeconds = 60 });
+        var whole = Assert.Single(spare.External.Runs);
+        Assert.Equal("TimedOut", whole.End);
+        Assert.InRange(whole.ElapsedMilliseconds, 1000, 15000);
+        Assert.Equal(("Partial", "tool-timeout", true), (spare.Coverage("probe")[0].State, spare.Coverage("probe")[0].Reason, spare.Coverage("probe")[0].Degrades));
     }
 }
 

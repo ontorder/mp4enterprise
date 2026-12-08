@@ -90,7 +90,7 @@ additions, and a request without the member behaves exactly as before.
 | `probe` | `off` (default), `streams`, or `packets` (streams plus every packet, compared with the sample index). |
 | `decode` | `off` (default), `sampled`, or `full`. Needs both executables: FFprobe matches tracks to streams. |
 | `sampleWindows`, `sampleWindowSeconds` | Sampled decode: windows per track (default 5, 1-64) and their length in seconds (default 2, 1-600), spread from the first to the last timestamp FFprobe reports for the stream. A stream need not start at zero, and no value is assumed for one the tool did not print. |
-| `toolTimeoutSeconds`, `stallSeconds` | Longest single tool run, identifying the tool included (default 600), and longest time without progress (default 30). The job's `limits.timeoutSeconds` also applies. |
+| `toolTimeoutSeconds`, `stallSeconds` | Longest single tool run, identifying the tool included (default 600), and longest time without progress (default 30). The job's `limits.timeoutSeconds` also applies: identifying a tool and every run draw on the same remaining job time, so a step never gets more than is left. |
 
 What the result records and how to read it:
 
@@ -144,7 +144,10 @@ What the result records and how to read it:
   (`duration-not-reported`, `stream-times-unusable`). A run that timed out,
   stalled, crashed, exited non-zero, was cancelled, left its output unread
   (`tool-output-incomplete`) or exited without reporting the end of the stream is
-  degrading partial coverage with that reason. There is no "passed" field anywhere
+  degrading partial coverage with that reason. A step stopped for time is
+  `tool-timeout` when it had the whole `toolTimeoutSeconds` and `time-budget` when
+  the job had less than that left, which includes the time that identifying the
+  tool used; a tool identified with no job time left after it is not run. There is no "passed" field anywhere
   in the result.
 
 In the GUI, **External checks** (off by default, chosen per session) selects the
