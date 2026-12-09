@@ -23,10 +23,15 @@ internal sealed class AvcEntryState(SampleEntryInfo info)
     public bool Handled { get; } = info.Type is "avc1" or "avc2" or "avc3" or "avc4";
     /// <summary>avc1/avc2: the parameter sets belong in the sample entry and must not change in the stream.</summary>
     public bool Strict { get; } = info.Type is "avc1" or "avc2";
+    /// <summary>The parsed avcC record, only when it declares the entry (see <see cref="AvcFraming"/>): nothing is taken from a record that does not.</summary>
     public AvcDecoderConfig? Config { get; set; }
+    /// <summary>The bytes of the avcC box when there is one, whatever it declares; kept to show them.</summary>
     public byte[]? ConfigPayload { get; set; }
     public long ConfigOffset { get; set; }
-    public int LengthSize { get; set; } = 4;
+    /// <summary>How the NAL length size of the entry is known. The only source of a length size: there is no default.</summary>
+    public AvcFraming Framing { get; set; }
+    /// <summary>Samples of the entry that were walked with a hypothesised length size.</summary>
+    public int HypothesisSamples { get; set; }
     public bool ReportMissing { get; set; }
     public int BaseEpoch { get; set; } = -1;
     public bool SizeChecked { get; set; }
@@ -126,6 +131,8 @@ internal sealed partial class AvcTrackScanner
     private const int LightSetWindow = 8192;
     private const int MaxFullNal = 64 << 20;
     private const int MaxConfigBytes = 1 << 20;
+    /// <summary>Sample entries named one by one in a text; a track can have 1,024 of them.</summary>
+    internal const int MaxListedEntries = 4;
 
     private readonly TrackAnalysisContext ctx;
     private readonly TrackInfo track;
@@ -151,6 +158,8 @@ internal sealed partial class AvcTrackScanner
     private int beyondEnd;
     private int partlyBeyondEnd;
     private int unsupported;
+    private int undeclared;
+    private bool anyHypothesis;
     private int scanned;
     private long planned;
 
@@ -177,6 +186,54 @@ internal sealed partial class AvcTrackScanner
     {
         stopped = true;
         stopReason ??= reason;
+    }
+
+    // The mark: whatever is reported from samples that were parsed with a hypothesised NAL length size says so, is never more than a
+    // Warning, and is counted by the sink as resting on a hypothesis, so that the summary of a long list keeps the mark too.
+
+    private const string TrackMark = " (some samples were parsed with a NAL length size the file does not declare)";
+
+    private static string SampleMark(AvcEntryState entry) =>
+        $" (parsed with a NAL length size of {entry.Framing.LengthSize} bytes that the file does not declare)";
+
+    private static Severity Capped(RuleInfo rule, Severity? severity)
+    {
+        var effective = severity ?? rule.DefaultSeverity;
+        return effective > Severity.Warning ? Severity.Warning : effective;
+    }
+
+    private static bool Guessed(AvcEntryState? entry) => entry is not null && entry.Framing.IsHypothesised;
+
+    /// <summary>Reports something found in a sample of <paramref name="entry"/> (null: nothing of it comes from a sample).</summary>
+    private void ReportFor(AvcEntryState? entry, RuleInfo rule, EntityKey subject, string message, long? offset, Severity? severity = null, string? fieldPath = null)
+    {
+        if (Guessed(entry)) findings.Report(rule, subject, message + SampleMark(entry!), offset, Capped(rule, severity), fieldPath, underHypothesis: true);
+        else findings.Report(rule, subject, message, offset, severity, fieldPath);
+    }
+
+    private bool HitFor(AvcEntryState? entry, RuleInfo rule, EntityKey subject, Severity? severity = null) =>
+        Guessed(entry) ? findings.Hit(rule, subject, Capped(rule, severity), underHypothesis: true) : findings.Hit(rule, subject, severity);
+
+    private void ExampleFor(AvcEntryState? entry, RuleInfo rule, EntityKey subject, string message, long? offset, Severity? severity = null, string? fieldPath = null)
+    {
+        if (Guessed(entry)) findings.Example(rule, subject, message + SampleMark(entry!), offset, Capped(rule, severity), fieldPath, underHypothesis: true);
+        else findings.Example(rule, subject, message, offset, severity, fieldPath);
+    }
+
+    /// <summary>Reports a judgment about the track as a whole: it rests on every sample scanned, so one hypothesised entry marks it.</summary>
+    private void ReportTrackRule(RuleInfo rule, EntityKey subject, string message, long? offset, Severity? severity = null, string? fieldPath = null)
+    {
+        if (anyHypothesis) findings.Report(rule, subject, message + TrackMark, offset, Capped(rule, severity), fieldPath, underHypothesis: true);
+        else findings.Report(rule, subject, message, offset, severity, fieldPath);
+    }
+
+    private bool HitTrackRule(RuleInfo rule, EntityKey subject, Severity? severity = null) =>
+        anyHypothesis ? findings.Hit(rule, subject, Capped(rule, severity), underHypothesis: true) : findings.Hit(rule, subject, severity);
+
+    private void ExampleTrackRule(RuleInfo rule, EntityKey subject, string message, long? offset, Severity? severity = null, string? fieldPath = null)
+    {
+        if (anyHypothesis) findings.Example(rule, subject, message + TrackMark, offset, Capped(rule, severity), fieldPath, underHypothesis: true);
+        else findings.Example(rule, subject, message, offset, severity, fieldPath);
     }
 
     public TrackAnalysisOutcome Run()
@@ -242,16 +299,40 @@ internal sealed partial class AvcTrackScanner
         entry.ConfigPayload = payload;
         entry.ConfigOffset = child.PayloadOffset;
         var config = AvcDecoderConfig.Parse(payload, child.PayloadOffset, null, info.Type);
-        entry.Config = config;
-        entry.LengthSize = config.LengthSize;
-        entry.ReportMissing = !config.SetsUnreliable;
         foreach (var issue in config.Issues)
             findings.Report(issue.Rule, TrackKey, issue.Message, issue.Offset, issue.Severity, issue.FieldPath);
+
+        // A record that is too short to hold a length size, or whose version is not 1, declares nothing: neither its length size
+        // nor its parameter sets are used. The entry stays without a framing until the trial has looked at its samples.
+        if (!config.DeclaresLengthSize) return;
+        entry.Config = config;
+        entry.Framing = AvcFraming.Declared(config.LengthSize);
+        entry.ReportMissing = !config.SetsUnreliable;
 
         var anySps = false;
         foreach (var item in config.SpsList)
             if (item.Sps is { IsUsable: true }) anySps = true;
         if (anySps) CheckEntrySize(entry, null);
+    }
+
+    /// <summary>
+    /// Makes sure the entry has a framing state before its samples are touched. An entry that does not declare a NAL length size
+    /// gets one trial, on the first stretch of its samples the scan reaches; the result holds for the whole scan.
+    /// </summary>
+    /// <returns>False when the analysis budget stopped the trial: the scan has to stop.</returns>
+    private bool ResolveFraming(AvcEntryState entry, int first, int end)
+    {
+        if (entry.Framing.Kind != AvcFramingKind.NotReached) return entry.Framing.Kind != AvcFramingKind.Untried;
+        var result = budget.ShouldStop() ? null : AvcFramingTrial.Run(index, first, end, pages, budget);
+        if (result is not { } framing)
+        {
+            entry.Framing = AvcFraming.Untried;
+            StopFor(budget.ExhaustedReason ?? "time-budget");
+            return false;
+        }
+        entry.Framing = framing;
+        if (framing.IsHypothesised) anyHypothesis = true;
+        return true;
     }
 
     private void CheckEntrySize(AvcEntryState entry, AvcSps? inband)
@@ -273,9 +354,10 @@ internal sealed partial class AvcTrackScanner
         }
         if (candidates.Count == 0) return;
         var first = candidates[0];
-        findings.Report(AvcRules.EntrySizeMismatch, TrackKey,
+        // With an in-band SPS the comparison rests on a sample of the entry, so it carries the entry's mark.
+        ReportFor(inband is null ? null : entry, AvcRules.EntrySizeMismatch, TrackKey,
             $"the sample entry says {info.Width}x{info.Height}, but the SPS has {first.Width}x{first.Height} coded and {first.CroppedWidth}x{first.CroppedHeight} displayed (cropped)",
-            info.Offset, fieldPath: "stsd.width");
+            info.Offset, null, "stsd.width");
     }
 
     // Windows and samples
@@ -302,7 +384,19 @@ internal sealed partial class AvcTrackScanner
             return;
         }
 
-        walker.StartWindow(entry.Config?.Sets ?? emptySets, entry.LengthSize, entry.Strict, certainStart, entry.ReportMissing, full);
+        if (!ResolveFraming(entry, first, end)) return;
+        var framing = entry.Framing;
+        if (!framing.HasSize)
+        {
+            // No declared size and no single size by trial: the samples are not read, not walked and get no epoch.
+            undeclared += end - first;
+            scanned += end - first;
+            return;
+        }
+
+        // Under a hypothesis nothing comes from the sample entry: no parameter sets, and so nothing to be strict about or to miss.
+        if (framing.IsDeclared) walker.StartWindow(entry.Config?.Sets ?? emptySets, framing.LengthSize, entry.Strict, certainStart, entry.ReportMissing, full);
+        else walker.StartWindow(emptySets, framing.LengthSize, strictSets: false, certainStart, reportMissingSets: false, full);
         if (entry.BaseEpoch < 0)
         {
             entry.BaseEpoch = epochs.AddRoot((ushort)entry.Info.DescriptionIndex, entry.Config?.FirstSps);
@@ -328,7 +422,7 @@ internal sealed partial class AvcTrackScanner
             done = sample + 1;
             if ((++scanned & 63) == 0 && planned > 0) ctx.Progress((double)scanned / planned);
         }
-        AnalyzeSegment(first, done);
+        AnalyzeSegment(first, done, entry);
     }
 
     /// <returns>False when the scan has to stop.</returns>
@@ -353,8 +447,9 @@ internal sealed partial class AvcTrackScanner
         }
         if (size > 0) ReadNals(offset, size, available);
         var result = walker.EndSample();
+        if (entry.Framing.IsHypothesised) entry.HypothesisSamples++;
         foreach (var issue in walker.Issues)
-            findings.Report(issue.Rule, SampleKey(sample), issue.Message, issue.Offset, issue.Severity, issue.FieldPath);
+            ReportFor(entry, issue.Rule, SampleKey(sample), issue.Message, issue.Offset, issue.Severity, issue.FieldPath);
         return RecordSample(sample, entry, result) && !stopped;
     }
 
@@ -382,7 +477,7 @@ internal sealed partial class AvcTrackScanner
         if (result.Examined) totals.Count(result);
         if (walker.SampleFeatures != AvcFeature.None) totals.AddFeatures(walker.SampleFeatures, sample);
         if (walker.SampleSei.MessageCount > 0) totals.AddSei(walker.SampleSei);
-        CheckProfile(sample, result);
+        CheckProfile(sample, entry, result);
         return true;
     }
 
@@ -547,6 +642,7 @@ internal sealed partial class AvcTrackScanner
         {
             fingerprint = AvcFingerprint.Compute(Catalog, entries, totals);
             facts = AvcFactBuilder.Build(entries, Catalog, totals, obs, examined, fingerprint);
+            // Null when a sample entry was parsed under a hypothesised NAL length size: colour read from such samples is not evidence.
             color = BuildColor();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -558,6 +654,9 @@ internal sealed partial class AvcTrackScanner
 
         CoverageEntry coverage;
         var cut = beyondEnd + partlyBeyondEnd;
+        var guessed = false;
+        foreach (var entry in entries)
+            if (entry.Framing.IsHypothesised || entry.Framing.IsUnknown) guessed = true;
         if (failed)
         {
             coverage = new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Failed, "internal-error")
@@ -565,7 +664,7 @@ internal sealed partial class AvcTrackScanner
                 Detail = "the H.264 analysis of this track stopped on an internal error; its results are incomplete. " + detail
             };
         }
-        else if (examined >= count && cut == 0 && unsupported == 0 && stopReason is null)
+        else if (examined >= count && cut == 0 && unsupported == 0 && stopReason is null && !guessed)
         {
             coverage = CoverageEntry.Complete(Stage, track.Ordinal, Scope);
         }
@@ -574,6 +673,8 @@ internal sealed partial class AvcTrackScanner
             var reason = stopReason
                 ?? (planned < count ? "sampled"
                     : cut > 0 ? "samples-unreadable"
+                    : undeclared > 0 ? "nal-length-size-undeclared"
+                    : anyHypothesis ? "nal-length-size-hypothesised"
                     : unsupported > 0 ? "unsupported-entry"
                     : "sampled");
             coverage = new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Partial, reason) { Detail = detail };
@@ -610,9 +711,38 @@ internal sealed partial class AvcTrackScanner
             text += $" (first {head:N0}, last {tail:N0}, {middle:N0} sampled in the middle)";
         }
         if (beyondEnd + partlyBeyondEnd > 0) text += $"; {beyondEnd + partlyBeyondEnd:N0} sample(s) lie beyond the end of the file, wholly or in part";
+        if (undeclared > 0)
+            text += $"; {undeclared:N0} sample(s) were not parsed because their sample entry does not declare a NAL length size and the trial gave no single size for them";
+        if (anyHypothesis) text += HypothesisText();
         if (unsupported > 0) text += $"; {unsupported:N0} sample(s) belong to a sample entry that is not H.264, or to no declared sample entry";
         if (stopReason is "time-budget" or "read-budget") text += "; the analysis budget ran out";
         else if (stopReason == "state-budget") text += "; the memory budget for observations ran out";
+        return text;
+    }
+
+    /// <summary>One clause per sample entry walked under a hypothesis, for the first few; the rest are counted, so the text does not grow with the entries.</summary>
+    private string HypothesisText()
+    {
+        var text = "";
+        var listed = 0;
+        var more = 0;
+        long moreSamples = 0;
+        foreach (var entry in entries)
+        {
+            var framing = entry.Framing;
+            if (!framing.IsHypothesised) continue;
+            if (listed == MaxListedEntries)
+            {
+                more++;
+                moreSamples += entry.HypothesisSamples;
+                continue;
+            }
+            listed++;
+            text += $"; {entry.HypothesisSamples:N0} sample(s) were parsed with a NAL length size of {framing.LengthSize} bytes that the file does not declare "
+                + $"(it frames all {framing.Tried} sample(s) tried); everything reported for them rests on that hypothesis";
+        }
+        if (more > 0)
+            text += $"; {more:N0} more sample {(more == 1 ? "entry" : "entries")} with {moreSamples:N0} sample(s) were parsed under a hypothesised NAL length size too";
         return text;
     }
 }

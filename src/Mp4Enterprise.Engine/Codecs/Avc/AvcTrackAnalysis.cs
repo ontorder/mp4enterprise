@@ -19,6 +19,7 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
     private readonly IReadOnlyList<AvcEntryState> entries;
     private readonly AvcEpochTable epochs;
     private readonly AvcObservationStore obs;
+    private readonly bool anyHypothesis;
 
     public AvcTrackAnalysis(TrackInfo track, IReadOnlyList<AvcEntryState> entries, AvcEpochTable epochs, AvcObservationStore obs,
         AvcTrackTotals totals, IReadOnlyList<AnalysisFact> facts, BitstreamColorInfo? color, AvcFingerprint fingerprint)
@@ -31,6 +32,19 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
         Facts = facts;
         Color = color;
         Fingerprint = fingerprint;
+        foreach (var entry in entries)
+            if (entry.Framing.IsHypothesised) anyHypothesis = true;
+    }
+
+    /// <summary>How the NAL length size of a sample entry (counted from 1) is known; the default state for an entry the track does not have.</summary>
+    public AvcFraming FramingOf(int description) => EntryOf(description)?.Framing ?? default;
+
+    /// <summary>The framing of the sample's entry when its NAL length size is a hypothesis of the tool; null when it is declared or there is none.</summary>
+    private AvcFraming? HypothesisAt(int sample)
+    {
+        if (!anyHypothesis || (uint)sample >= (uint)track.Index.Count) return null;
+        var entry = EntryOf(track.Index.DescriptionIndex(sample));
+        return entry is not null && entry.Framing.IsHypothesised ? entry.Framing : null;
     }
 
     public string Codec => "avc";
@@ -41,13 +55,21 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
     public AvcFingerprint Fingerprint { get; }
     public AvcTrackTotals Totals { get; }
 
-    public ObservationHead HeadAt(int sample) => obs.Head(sample);
+    /// <summary>
+    /// The picture type of a sample that was parsed under a hypothesised NAL length size is a guess. Whoever builds tags or patterns from the
+    /// head would show it as a fact, so the head withholds the type; <see cref="KindLabel"/> gives it with its question mark.
+    /// </summary>
+    public ObservationHead HeadAt(int sample)
+    {
+        var head = obs.Head(sample);
+        return head.Examined && head.Kind != SampleKind.Unknown && HypothesisAt(sample) is not null ? head with { Kind = SampleKind.Unknown } : head;
+    }
 
     public string KindLabel(int sample)
     {
         var head = obs.Head(sample);
         if (!head.Examined) return "?";
-        return head.Kind switch
+        var label = head.Kind switch
         {
             SampleKind.Idr => "IDR",
             SampleKind.I => "I",
@@ -56,11 +78,19 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
             SampleKind.Other => "other",
             _ => "?"
         };
+        return label != "?" && HypothesisAt(sample) is not null ? label + "?" : label;
     }
 
     public string Summary(int sample)
     {
         if (!obs.Head(sample).Examined) return "";
+        var summary = SummaryOf(sample);
+        if (HypothesisAt(sample) is null) return summary;
+        return summary.Length > 0 ? "assumed framing; " + summary : "assumed framing";
+    }
+
+    private string SummaryOf(int sample)
+    {
         var pic = obs.PicFlags(sample);
         var text = new StringBuilder(64);
 
@@ -104,9 +134,13 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
         recorder.Note(generation.FirstSample >= 0
             ? $"parameter set generation {Fmt.Dec(epoch + 1L)} of {Fmt.Dec(epochs.Count)}, first used by sample {Fmt.Dec(generation.FirstSample + 1L)}"
             : $"parameter set generation {Fmt.Dec(epoch + 1L)} of {Fmt.Dec(epochs.Count)}, not used by any sample that was scanned");
+        if (entry is not null && entry.Framing.IsHypothesised)
+            recorder.Note($"The samples of this entry were parsed with an undeclared NAL length size of {Fmt.Dec(entry.Framing.LengthSize)} bytes.");
 
         if (entry?.ConfigPayload is { } payload)
         {
+            if (entry.Config is null)
+                recorder.Note("the avcC box of this sample entry is too short or its version is not 1, so the analysis took neither a NAL length size nor parameter sets from it; its bytes are shown as a version 1 record would be read");
             recorder.Enter("avcC", "AVC decoder configuration", entry.ConfigOffset, payload.Length, "",
                 $"in the {entry.Info.Type} sample entry (description {entry.Info.DescriptionIndex})");
             AvcDecoderConfig.Parse(payload, entry.ConfigOffset, recorder, entry.Info.Type);
@@ -207,6 +241,17 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
             return;
         }
 
+        var framing = entry.Framing;
+        if (!framing.HasSize)
+        {
+            recorder.Note(framing.IsUnknown
+                ? "the sample entry of this sample does not declare a NAL length size, and trying 4, 2 and 1 bytes gave no single size that frames its samples; its NAL units are not listed"
+                : "the sample entry of this sample does not declare a NAL length size and the analysis tried none for it; its NAL units are not listed");
+            return;
+        }
+        if (framing.IsHypothesised)
+            recorder.Note($"This sample was parsed with a NAL length size of {Fmt.Dec(framing.LengthSize)} bytes that the file does not declare; what follows rests on that guess.");
+
         var head = obs.Head(sample);
         var epoch = head.Examined ? head.Epoch : entry.BaseEpoch;
         var sets = entry.Config?.Sets.Clone() ?? new AvcParameterSets();
@@ -228,7 +273,7 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
         }
         seiSps ??= FirstSps(sets);
 
-        new SampleReader(recorder, new PageReader(source), source.Length, sets, seiSps).Run(offset, size, entry.LengthSize);
+        new SampleReader(recorder, new PageReader(source), source.Length, sets, seiSps).Run(offset, size, framing.LengthSize);
     }
 
     private static AvcSps? FirstSps(AvcParameterSets sets)

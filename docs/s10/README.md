@@ -38,7 +38,7 @@ Design choices made while working out Q1, confirmed by the user on 2026-12-08 (t
 - an entry whose length size is hypothesised takes no parameter sets from its `avcC`, also when
   the box exists with an unknown version; only in-band sets are used.
 
-## Review corrections of 2026-12-08, and decisions waiting for the user
+## Review corrections of 2026-12-08, and the decisions made in them
 
 The first version of the specs was reviewed and five defects were found. They are corrected in
 `design.md` and in every spec they touch; `design.md` section 1 now states the rules behind them
@@ -100,9 +100,9 @@ tasks 03, 08. Facts, coverage and findings reach the JSON report through generic
 it is given (`src/Mp4Enterprise.Engine/Details/TrackPage.cs:203`), so the new groups `hypothesis`
 and `history` are not dropped; their texts were cut, which rule 12 corrects.
 
-**Decisions waiting for the user's confirmation.** Each correction that left a real choice was
-made in the direction of "do not guess"; implementation can start, and each of these can still be
-changed before its task starts.
+**Decisions made in the corrections, confirmed by the user on 2026-12-08 ("Yes, they stand").**
+Each correction that left a real choice was made in the direction of "do not guess". All ten
+stand as written; the alternatives are kept here only as a record of what was not chosen.
 
 | # | Choice made | Alternative | Affects |
 | --- | --- | --- | --- |

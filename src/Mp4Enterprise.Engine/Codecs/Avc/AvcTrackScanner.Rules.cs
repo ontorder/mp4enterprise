@@ -29,6 +29,8 @@ internal sealed partial class AvcTrackScanner
     private readonly int[] lisPrev = new int[BlockPictures];
     private readonly int[] reorderRing = new int[ReorderWindow];
     private readonly Dictionary<int, uint> profileSeen = [];
+    private readonly Dictionary<int, uint> profileSeenGuessed = [];
+    private AvcEntryState? segmentEntry;
     private AvcCatalog? catalog;
     private bool orderBlocksOverflow;
     private int comparedBlocks;
@@ -38,6 +40,7 @@ internal sealed partial class AvcTrackScanner
     private int reorderCount;
     private bool reorderOff;
     private bool interlaceReported;
+    private bool interlaceReportedGuessed;
     private bool rateComputed;
     private (double Fps, uint Duration, int Equal, int Total)? containerRate;
 
@@ -48,8 +51,9 @@ internal sealed partial class AvcTrackScanner
 
     // One stretch of samples with one sample entry
 
-    private void AnalyzeSegment(int first, int end)
+    private void AnalyzeSegment(int first, int end, AvcEntryState entry)
     {
+        segmentEntry = entry;
         blockCount = 0;
         blockHasLoneField = false;
         reorderCount = 0;
@@ -117,12 +121,12 @@ internal sealed partial class AvcTrackScanner
         if (sample == 0 && (kind is SampleKind.I or SampleKind.P or SampleKind.B))
         {
             var severity = recovery ? Severity.Info : Severity.Warning;
-            if (findings.Hit(AvcRules.FirstSampleNotRandomAccess, key, severity))
+            if (HitFor(segmentEntry, AvcRules.FirstSampleNotRandomAccess, key, severity))
             {
                 var message = recovery
                     ? $"the first sample holds a {PictureLabel(kind)} picture with a recovery-point SEI instead of an IDR picture: an open-GOP or gradual-refresh start, so the first pictures after it may be incomplete"
                     : $"the first sample holds a {PictureLabel(kind)} picture, not an IDR picture, and has no recovery-point SEI: decoding cannot start cleanly at the beginning of the track";
-                findings.Example(AvcRules.FirstSampleNotRandomAccess, key, message, index.Offset(sample), severity, "nal.slice.slice_type");
+                ExampleFor(segmentEntry, AvcRules.FirstSampleNotRandomAccess, key, message, index.Offset(sample), severity, "nal.slice.slice_type");
             }
             return;
         }
@@ -132,18 +136,18 @@ internal sealed partial class AvcTrackScanner
         var sync = index.IsSync(sample);
         if (sync && (kind is SampleKind.P or SampleKind.B) && !recovery)
         {
-            if (findings.Hit(AvcRules.SyncSampleIsInter, key))
+            if (HitFor(segmentEntry, AvcRules.SyncSampleIsInter, key))
             {
-                findings.Example(AvcRules.SyncSampleIsInter, key,
+                ExampleFor(segmentEntry, AvcRules.SyncSampleIsInter, key,
                     $"the sample table marks this sample as a sync sample, but it holds a {PictureLabel(kind)} picture without a recovery-point SEI",
                     index.Offset(sample), null, "nal.slice.slice_type");
             }
         }
         else if (!sync && isRap)
         {
-            if (findings.Hit(AvcRules.RandomAccessNotMarked, key))
+            if (HitFor(segmentEntry, AvcRules.RandomAccessNotMarked, key))
             {
-                findings.Example(AvcRules.RandomAccessNotMarked, key,
+                ExampleFor(segmentEntry, AvcRules.RandomAccessNotMarked, key,
                     kind == SampleKind.Idr
                         ? "this IDR picture is not listed as a sync sample in the sample table"
                         : "this I picture with a recovery-point SEI is not listed as a sync sample in the sample table",
@@ -169,9 +173,9 @@ internal sealed partial class AvcTrackScanner
         {
             FlushBlock();
             reorderCount = 0;
-            if (poc != 0 && findings.Hit(AvcRules.PocIdrNonzero, SampleKey(sample)))
+            if (poc != 0 && HitFor(segmentEntry, AvcRules.PocIdrNonzero, SampleKey(sample)))
             {
-                findings.Example(AvcRules.PocIdrNonzero, SampleKey(sample),
+                ExampleFor(segmentEntry, AvcRules.PocIdrNonzero, SampleKey(sample),
                     $"the IDR picture has picture order count {poc}; the first picture of a coded video sequence normally has 0",
                     index.Offset(sample), null, "nal.slice.pic_order_cnt_lsb");
             }
@@ -207,9 +211,9 @@ internal sealed partial class AvcTrackScanner
         var sps = epochs[head.Epoch].Sps;
         if (sps?.Vui is not { BitstreamRestriction: true } vui || depth <= vui.MaxNumReorderFrames) return;
         var key = SampleKey(sample);
-        if (findings.Hit(AvcRules.ReorderExceedsVui, key))
+        if (HitFor(segmentEntry, AvcRules.ReorderExceedsVui, key))
         {
-            findings.Example(AvcRules.ReorderExceedsVui, key,
+            ExampleFor(segmentEntry, AvcRules.ReorderExceedsVui, key,
                 $"{depth} earlier pictures are shown after this one, but the VUI declares max_num_reorder_frames {vui.MaxNumReorderFrames}",
                 index.Offset(sample), null, SpsPath(sps) + "vui.max_num_reorder_frames");
         }
@@ -297,8 +301,8 @@ internal sealed partial class AvcTrackScanner
             var later = blockOrder[k];
             if (blockPocs[earlier] != blockPocs[later]) continue;
             var key = SampleKey(blockSamples[later]);
-            if (!findings.Hit(AvcRules.PocDuplicate, key)) continue;
-            findings.Example(AvcRules.PocDuplicate, key,
+            if (!HitFor(segmentEntry, AvcRules.PocDuplicate, key)) continue;
+            ExampleFor(segmentEntry, AvcRules.PocDuplicate, key,
                 $"picture order count {blockPocs[later]} was already used by sample {blockSamples[earlier] + 1:N0} of the same coded video sequence",
                 index.Offset(blockSamples[later]), null, "nal.slice.pic_order_cnt_lsb");
         }
@@ -339,7 +343,7 @@ internal sealed partial class AvcTrackScanner
                 var sample = blockSamples[i];
                 var rule = systematic && epochs[obs.Head(sample).Epoch].Sps?.PocType != 1 ? AvcRules.PocOrderVsCts : AvcRules.PocOrderVsCtsIsolated;
                 var key = SampleKey(sample);
-                if (!findings.Hit(rule, key)) continue;
+                if (!HitTrackRule(rule, key)) continue;
 
                 var pocRank = 1;
                 for (var k = 0; k < n; k++)
@@ -348,7 +352,7 @@ internal sealed partial class AvcTrackScanner
                 for (var k = 0; k < n; k++)
                     if (k != i && CtsLess(k, i)) ctsRank++;
                 var suffix = orderBlocksOverflow ? $"; only the first {MaxRecordedBlocks:N0} out-of-order stretches of the track are examined" : "";
-                findings.Example(rule, key,
+                ExampleTrackRule(rule, key,
                     $"by picture order count (POC {blockPocs[i]}) this picture is number {pocRank} of {n} in display order, by composition time it is number {ctsRank}; "
                     + $"{strongBlocks} of {comparedBlocks} compared stretches of the track are out of order" + suffix,
                     index.Offset(sample), null, "nal.slice.pic_order_cnt_lsb");
@@ -414,7 +418,7 @@ internal sealed partial class AvcTrackScanner
             if (ContainerRate() is not { } rate) return;
             var ratio = vui.FramesPerSecond / rate.Fps;
             if (Near(ratio, 1) || Near(ratio, 2) || Near(ratio, 0.5)) return;
-            findings.Report(AvcRules.VuiFpsMismatch, TrackKey,
+            ReportTrackRule(AvcRules.VuiFpsMismatch, TrackKey,
                 $"the VUI timing information (time_scale {vui.TimeScale}, num_units_in_tick {vui.NumUnitsInTick}) says {vui.FramesPerSecond:0.###} frames per second, "
                 + $"but {rate.Equal:N0} of the track's {rate.Total:N0} samples last {rate.Duration} of {track.TimeScale} ticks per second, which is {rate.Fps:0.###} frames per second",
                 item.Sps.Offset, null, item.PathPrefix + "vui.time_scale");
@@ -442,7 +446,7 @@ internal sealed partial class AvcTrackScanner
                 problems.Add($"{macroblocks:N0} macroblocks at {rate.Fps:0.###} frames per second is {macroblocks * rate.Fps:N0} macroblocks per second, level {limits.Name} allows {limits.MaxMacroblocksPerSecond:N0}");
             if (problems.Count == 0) continue;
 
-            findings.Report(AvcRules.LevelTooLow, TrackKey,
+            ReportTrackRule(AvcRules.LevelTooLow, TrackKey,
                 $"the {item.Origin} declares level {AvcNames.Level(sps.LevelIdc, sps.ProfileIdc, sps.ConstraintFlags)}, but {string.Join("; ", problems)}",
                 sps.Offset, null, item.PathPrefix + "level_idc");
         }
@@ -450,38 +454,44 @@ internal sealed partial class AvcTrackScanner
 
     // Profile
 
-    /// <summary>Reports each tool the declared profile does not allow once per profile and tool, at the first sample that uses it.</summary>
-    private void CheckProfile(int sample, AvcSampleResult result)
+    /// <summary>
+    /// Reports each tool the declared profile does not allow once per profile and tool, at the first sample that uses it. Samples parsed
+    /// under a hypothesised NAL length size keep their own "already reported" state, so a marked report never stands in for an unmarked one.
+    /// </summary>
+    private void CheckProfile(int sample, AvcEntryState entry, AvcSampleResult result)
     {
         if (result.Sps is not { } sps || !result.Examined) return;
+        var guessed = entry.Framing.IsHypothesised;
+        var reported = guessed ? profileSeenGuessed : profileSeen;
         var profile = sps.ProfileIdc;
         var forbidden = AvcProfileLimits.Forbidden(profile, sps.ConstraintSet(1));
         var found = (uint)(forbidden & walker.SampleFeatures);
         if (found != 0)
         {
-            profileSeen.TryGetValue(profile, out var seen);
+            reported.TryGetValue(profile, out var seen);
             var fresh = found & ~seen;
             if (fresh != 0)
             {
-                profileSeen[profile] = seen | fresh;
+                reported[profile] = seen | fresh;
                 for (var bit = 0; bit < AvcTrackTotals.FeatureSlots; bit++)
                 {
                     if ((fresh & (1u << bit)) == 0) continue;
-                    ReportProfileTool(sample, sps, AvcProfileLimits.Describe((AvcFeature)(1u << bit)));
+                    ReportProfileTool(sample, entry, sps, AvcProfileLimits.Describe((AvcFeature)(1u << bit)));
                 }
             }
         }
 
-        if (profile == 66 && !sps.FrameMbsOnly && !interlaceReported)
+        if (profile == 66 && !sps.FrameMbsOnly && !(guessed ? interlaceReportedGuessed : interlaceReported))
         {
-            interlaceReported = true;
-            ReportProfileTool(sample, sps, "interlaced coding (frame_mbs_only_flag is 0)");
+            if (guessed) interlaceReportedGuessed = true;
+            else interlaceReported = true;
+            ReportProfileTool(sample, entry, sps, "interlaced coding (frame_mbs_only_flag is 0)");
         }
     }
 
-    private void ReportProfileTool(int sample, AvcSps sps, string tool)
+    private void ReportProfileTool(int sample, AvcEntryState entry, AvcSps sps, string tool)
     {
-        findings.Report(AvcRules.ProfileConstraint, SampleKey(sample),
+        ReportFor(entry, AvcRules.ProfileConstraint, SampleKey(sample),
             $"the stream uses {tool}, which {AvcNames.ProfileName(sps.ProfileIdc, sps.ConstraintFlags)} (profile_idc {sps.ProfileIdc}) does not allow; first seen in sample {sample + 1:N0}",
             index.Offset(sample), null, "nal.slice");
     }
@@ -490,6 +500,9 @@ internal sealed partial class AvcTrackScanner
 
     private BitstreamColorInfo? BuildColor()
     {
+        // The catalog and the SEI totals mix every sample entry of the track. Once one of them was parsed under a hypothesised NAL
+        // length size, what they hold is not evidence about the file's colour: hand nothing to the colour stage rather than a guess.
+        if (anyHypothesis) return null;
         var items = Catalog.Items;
         if (items.Count == 0) return null;
 

@@ -53,6 +53,10 @@ internal static class AvcFactBuilder
 
     private const int MaxOptionsText = 600;
 
+    /// <summary>Group of the facts that state a hypothesis of the tool. A track with a hypothesised sample entry always has one: other stages rely on it.</summary>
+    public const string HypothesisGroup = "hypothesis";
+    private const string HypothesisMark = "; rests on a NAL length size the file does not declare";
+
     private static readonly Dictionary<string, string> X264Settings = new(StringComparer.Ordinal)
     {
         ["cabac"] = "1 = CABAC entropy coding, 0 = CAVLC",
@@ -116,6 +120,7 @@ internal static class AvcFactBuilder
         AvcObservationStore obs, int examined, AvcFingerprint fingerprint)
     {
         var facts = new List<AnalysisFact>(64);
+        var guessed = AddHypotheses(facts, entries);
         AddScan(facts, obs.Count, examined);
         AddStream(facts, catalog, totals, examined);
         AddCoding(facts, entries, totals, examined);
@@ -125,7 +130,78 @@ internal static class AvcFactBuilder
         AddHdr(facts, totals);
         AddProducer(facts, totals);
         if (examined > 0) facts.Add(new AnalysisFact("fingerprint", "structure", fingerprint.Hash, fingerprint.Summary));
+        if (guessed) MarkHypothesis(facts);
         return facts;
+    }
+
+    /// <summary>One fact per sample entry whose NAL length size is a hypothesis, for the first few; the rest are counted. Returns true when there is one.</summary>
+    private static bool AddHypotheses(List<AnalysisFact> facts, IReadOnlyList<AvcEntryState> entries)
+    {
+        var listed = 0;
+        var more = 0;
+        foreach (var entry in entries)
+        {
+            var framing = entry.Framing;
+            if (!framing.IsHypothesised) continue;
+            if (listed == AvcTrackScanner.MaxListedEntries)
+            {
+                more++;
+                continue;
+            }
+            listed++;
+            facts.Add(new AnalysisFact(HypothesisGroup, $"nal length size, sample entry {entry.Info.DescriptionIndex}", $"{framing.LengthSize} bytes",
+                $"Not declared by the file. Of 4, 2 and 1 bytes, only {framing.LengthSize} frames all {framing.Tried} sample(s) tried without leftover bytes. "
+                + "Everything reported for the samples of this entry rests on this guess."));
+        }
+        if (more > 0)
+        {
+            facts.Add(new AnalysisFact(HypothesisGroup, "nal length size, further sample entries", $"{more} more",
+                "These sample entries do not declare a NAL length size either; their samples were parsed with a size found by trial and are not listed one by one."));
+        }
+        return listed > 0;
+    }
+
+    /// <summary>
+    /// The totals, the catalog and the fingerprint mix every sample entry of the track, so once one entry was parsed under a hypothesis
+    /// every fact computed from samples says so. Only what the sample entries themselves declare stays unmarked.
+    /// </summary>
+    private static void MarkHypothesis(List<AnalysisFact> facts)
+    {
+        for (var i = 0; i < facts.Count; i++)
+        {
+            var fact = facts[i];
+            if (fact.Group == HypothesisGroup) continue;
+            if (fact.Group == "container" && fact.Name is "sample entry" or "nal length size") continue;
+            facts[i] = fact with { Meaning = fact.Meaning + HypothesisMark };
+        }
+    }
+
+    /// <summary>Says for the sample entries without a usable NAL length size why their samples were not parsed: the first few one by one, the rest counted.</summary>
+    private static string UnparsedClauses(IReadOnlyList<AvcEntryState> entries)
+    {
+        var text = "";
+        var listed = 0;
+        var more = 0;
+        foreach (var entry in entries)
+        {
+            if (!entry.Handled) continue;
+            var framing = entry.Framing;
+            if (framing.Kind is not (AvcFramingKind.Unknown or AvcFramingKind.Untried)) continue;
+            if (listed == AvcTrackScanner.MaxListedEntries)
+            {
+                more++;
+                continue;
+            }
+            listed++;
+            var number = entry.Info.DescriptionIndex;
+            text += framing.Kind == AvcFramingKind.Untried
+                ? $"; the trial for sample entry {number} did not finish because the analysis budget ran out, so its samples were not parsed"
+                : framing.Tried == 0
+                    ? $"; sample entry {number} has no sample that could be read to try 4, 2 and 1 bytes, so its samples were not parsed"
+                    : $"; trying 4, 2 and 1 bytes on {framing.Tried} sample(s) found {framing.Why} that frames them, so the samples of sample entry {number} were not parsed";
+        }
+        if (more > 0) text += $"; and {more} more sample {(more == 1 ? "entry" : "entries")} whose samples were not parsed for the same reason";
+        return text;
     }
 
     private static string N(long value) => value.ToString("N0", Inv);
@@ -365,15 +441,22 @@ internal static class AvcFactBuilder
     private static void AddContainer(List<AnalysisFact> facts, IReadOnlyList<AvcEntryState> entries, AvcCatalog catalog, AvcTrackTotals totals)
     {
         var types = new List<string>(2);
-        var lengths = new List<int>(2);
+        var lengths = new List<string>(2);
         var spsCount = 0;
         var ppsCount = 0;
+        var unusable = 0;
         foreach (var entry in entries)
         {
             if (!entry.Handled) continue;
             if (!types.Contains(entry.Info.Type)) types.Add(entry.Info.Type);
-            if (entry.Config is not { } config) continue;
-            if (!lengths.Contains(config.LengthSize)) lengths.Add(config.LengthSize);
+            // Only a declared size is a size of the file. A hypothesis has its own facts and is never listed here.
+            var length = entry.Framing.IsDeclared ? $"{entry.Framing.LengthSize} bytes" : "not declared";
+            if (!lengths.Contains(length)) lengths.Add(length);
+            if (entry.Config is not { } config)
+            {
+                if (entry.ConfigPayload is not null) unusable++;
+                continue;
+            }
             spsCount += config.SpsList.Count;
             ppsCount += config.PpsList.Count;
         }
@@ -381,12 +464,14 @@ internal static class AvcFactBuilder
         if (types.Count > 0)
             facts.Add(new AnalysisFact("container", "sample entry", string.Join(", ", types), "four-character code of the sample entry; avc3/avc4 allow parameter sets inside the samples, avc1/avc2 do not"));
         if (lengths.Count > 0)
-            facts.Add(new AnalysisFact("container", "nal length size", string.Join(", ", lengths.Select(length => $"{length} bytes")), "lengthSizeMinusOne + 1 of the avcC record: bytes of the length field in front of each NAL unit"));
+            facts.Add(new AnalysisFact("container", "nal length size", string.Join(", ", lengths),
+                "lengthSizeMinusOne + 1 of the avcC record: bytes of the length field in front of each NAL unit" + UnparsedClauses(entries)));
 
         var inband = totals.InbandSetSamples;
         facts.Add(new AnalysisFact("container", "parameter sets",
             $"avcC: {spsCount} SPS, {ppsCount} PPS; " + (inband > 0 ? $"also inside {N(inband)} sample(s)" : "none inside the samples"),
-            "where the decoder gets its parameter sets from; counted over the samples scanned"));
+            "where the decoder gets its parameter sets from; counted over the samples scanned"
+            + (unusable > 0 ? $"; the avcC of {unusable} sample {(unusable == 1 ? "entry" : "entries")} is not counted: it is too short or its version is not 1, so nothing is taken from it" : "")));
 
         facts.Add(new AnalysisFact("container", "access unit delimiters", totals.AudSamples > 0 ? $"in {N(totals.AudSamples)} sample(s)" : "none",
             "NAL type 9; optional in MP4, normally absent"));

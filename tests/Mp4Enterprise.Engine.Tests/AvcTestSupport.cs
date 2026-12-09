@@ -660,19 +660,21 @@ internal sealed class AvcTestTrack
         return new TrackInfo(1, 1, "vide", TimeScale, index, infos);
     }
 
-    public AvcRun Run(BitstreamMode mode = BitstreamMode.Full, AnalysisBudget? budget = null, long byteBudget = long.MaxValue, byte[]? overrideBytes = null)
+    public AvcRun Run(BitstreamMode mode = BitstreamMode.Full, AnalysisBudget? budget = null, long byteBudget = long.MaxValue, byte[]? overrideBytes = null,
+        int examplesPerRule = 50)
     {
         var track = Build();
         using var source = new MemoryMediaSource(overrideBytes ?? Bytes());
-        return AvcRunner.Run(track, source, mode, budget, byteBudget);
+        return AvcRunner.Run(track, source, mode, budget, byteBudget, examplesPerRule);
     }
 }
 
 internal static class AvcRunner
 {
-    public static AvcRun Run(TrackInfo track, IMediaSource source, BitstreamMode mode = BitstreamMode.Full, AnalysisBudget? budget = null, long byteBudget = long.MaxValue)
+    public static AvcRun Run(TrackInfo track, IMediaSource source, BitstreamMode mode = BitstreamMode.Full, AnalysisBudget? budget = null, long byteBudget = long.MaxValue,
+        int examplesPerRule = 50)
     {
-        var sink = new FindingSink(examplesPerRule: 50);
+        var sink = new FindingSink(examplesPerRule: examplesPerRule);
         var context = new TrackAnalysisContext(track, source, sink, budget ?? AnalysisBudget.Unlimited(), mode, byteBudget);
         var outcome = new AvcAnalyzer().Analyze(context);
         return new AvcRun(outcome, sink.Freeze(), track);

@@ -66,8 +66,12 @@ internal sealed class AvcDecoderConfig
     public int ProfileIndication { get; private set; }
     public int ProfileCompatibility { get; private set; }
     public int LevelIndication { get; private set; }
-    public int LengthSizeMinusOne { get; private set; } = 3;
-    public int LengthSize => LengthSizeMinusOne + 1;
+    /// <summary>The two bits read as lengthSizeMinusOne; meaningful only when <see cref="DeclaresLengthSize"/> is true.</summary>
+    public int LengthSizeMinusOne { get; private set; }
+    /// <summary>The record states a NAL length size: its configurationVersion is 1 and the byte that holds lengthSizeMinusOne was read.</summary>
+    public bool DeclaresLengthSize { get; private set; }
+    /// <summary>Bytes of the NAL length prefix the record declares; 0 when it declares none. There is no default.</summary>
+    public int LengthSize => DeclaresLengthSize ? LengthSizeMinusOne + 1 : 0;
     public int DeclaredSpsCount { get; private set; }
     public int DeclaredPpsCount { get; private set; }
     public IReadOnlyList<AvcConfigNal> SpsList => spsList;
@@ -144,6 +148,8 @@ internal sealed class AvcDecoderConfig
         LevelIndication = reader.U8("AVCLevelIndication", "AVCLevelIndication", recording ? AvcNames.LevelIdc(level) : null);
         LengthSizeMinusOne = ReadPacked(ref reader, payload, payloadOffset, recorder,
             "reserved_length_size", 6, "lengthSizeMinusOne", 2, AvcNames.LengthSizeMinusOne);
+        // A record shorter than 5 bytes holds no length size, and the layout of a version other than 1 is not defined: neither declares one.
+        DeclaresLengthSize = !reader.Failed && ConfigurationVersion == 1;
         var spsCount = ReadPacked(ref reader, payload, payloadOffset, recorder,
             "reserved_sps_count", 3, "numOfSequenceParameterSets", 5, null);
         if (reader.Failed)
@@ -155,7 +161,7 @@ internal sealed class AvcDecoderConfig
 
         if (ConfigurationVersion != 1)
             Add(AvcRules.ConfigInvalid, $"configurationVersion is {ConfigurationVersion}; the only defined version is 1", payloadOffset, "avcC.configurationVersion");
-        if (LengthSizeMinusOne == 2)
+        if (DeclaresLengthSize && LengthSizeMinusOne == 2)
             Add(AvcRules.LengthSizeReserved,
                 "lengthSizeMinusOne is 2, which would mean 3-byte NAL length prefixes; only 1, 2 or 4 bytes (values 0, 1, 3) are allowed",
                 payloadOffset + 4, "avcC.lengthSizeMinusOne");

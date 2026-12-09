@@ -161,6 +161,8 @@ internal sealed class FindingSink(int examplesPerRule = 10, int errorCap = 2_000
         public long First = long.MaxValue;
         public long Last = long.MinValue;
         public int Kept;
+        /// <summary>Occurrences reported as resting on a hypothesis of the tool rather than on a declaration of the file.</summary>
+        public long UnderHypothesis;
         public long Total => Counts[0] + Counts[1] + Counts[2];
         public Severity Worst => Counts[2] > 0 ? Severity.Error : Counts[1] > 0 ? Severity.Warning : Severity.Info;
     }
@@ -172,13 +174,18 @@ internal sealed class FindingSink(int examplesPerRule = 10, int errorCap = 2_000
     private bool examplesTruncated;
 
     /// <summary>Counts an occurrence. Returns true when an example should still be built and passed to <see cref="Example"/>.</summary>
-    public bool Hit(RuleInfo rule, EntityKey subject, Severity? severity = null)
+    /// <param name="underHypothesis">
+    /// The occurrence rests on a hypothesis of the tool (for example a NAL length size found by trial), not on a declaration of the file.
+    /// The caller has capped its severity at Warning and marked its message; the sink counts it so that the summary of a long list says so too.
+    /// </param>
+    public bool Hit(RuleInfo rule, EntityKey subject, Severity? severity = null, bool underHypothesis = false)
     {
-        var effective = Effective(rule, severity);
+        var effective = Effective(rule, severity, underHypothesis);
         lock (gate)
         {
             var group = GroupFor(rule, subject.TrackOrdinal);
             group.Counts[(int)effective]++;
+            if (underHypothesis) group.UnderHypothesis++;
             if (subject.Kind == EntityKind.Sample && subject.B >= 1) NoteSample(group, subject.B, effective);
             return group.Kept < examplesPerRule && keptBySeverity[(int)effective] < CapOf(effective);
         }
@@ -186,9 +193,9 @@ internal sealed class FindingSink(int examplesPerRule = 10, int errorCap = 2_000
 
     /// <summary>Stores an example for an occurrence already counted by <see cref="Hit"/>.</summary>
     public void Example(RuleInfo rule, EntityKey subject, string message, long? offset = null,
-        Severity? severity = null, string? fieldPath = null, IReadOnlyList<EvidenceItem>? evidence = null)
+        Severity? severity = null, string? fieldPath = null, IReadOnlyList<EvidenceItem>? evidence = null, bool underHypothesis = false)
     {
-        var effective = Effective(rule, severity);
+        var effective = Effective(rule, severity, underHypothesis);
         lock (gate)
         {
             var group = GroupFor(rule, subject.TrackOrdinal);
@@ -211,9 +218,9 @@ internal sealed class FindingSink(int examplesPerRule = 10, int errorCap = 2_000
 
     /// <summary>Counts and, while the budget allows, records an occurrence. Use <see cref="Hit"/> directly in hot loops.</summary>
     public void Report(RuleInfo rule, EntityKey subject, string message, long? offset = null,
-        Severity? severity = null, string? fieldPath = null, IReadOnlyList<EvidenceItem>? evidence = null)
+        Severity? severity = null, string? fieldPath = null, IReadOnlyList<EvidenceItem>? evidence = null, bool underHypothesis = false)
     {
-        if (Hit(rule, subject, severity)) Example(rule, subject, message, offset, severity, fieldPath, evidence);
+        if (Hit(rule, subject, severity, underHypothesis)) Example(rule, subject, message, offset, severity, fieldPath, evidence, underHypothesis);
     }
 
     /// <summary>Live occurrence count at or above a severity (safe to call while the stage runs).</summary>
@@ -262,8 +269,15 @@ internal sealed class FindingSink(int examplesPerRule = 10, int errorCap = 2_000
         }
         var subject = hasSamples ? EntityKey.Sample(group.Track, group.First)
             : group.Track > 0 ? EntityKey.Track(group.Track) : EntityKey.File;
+        // The occurrences that are not listed lose the mark their messages carry, so the summary has to say how many rest on a hypothesis.
+        var guessed = "";
+        if (group.UnderHypothesis > 0)
+        {
+            evidence.Add(new("under-hypothesis", group.UnderHypothesis.ToString()));
+            guessed = $" {group.UnderHypothesis:N0} of them rest on a hypothesis of this tool, not on a declaration of the file; the coverage of the track says which.";
+        }
         return new Finding(group.Rule.Id, group.Worst, group.Rule.Basis,
-            $"{group.Rule.Title}: {group.Total:N0} occurrences in total, {group.Total - group.Kept:N0} not listed individually{where}.", subject)
+            $"{group.Rule.Title}: {group.Total:N0} occurrences in total, {group.Total - group.Kept:N0} not listed individually{where}.{guessed}", subject)
         {
             Count = group.Total,
             Evidence = evidence
@@ -323,9 +337,12 @@ internal sealed class FindingSink(int examplesPerRule = 10, int errorCap = 2_000
         _ => infoCap
     };
 
-    private static Severity Effective(RuleInfo rule, Severity? severity)
+    private static Severity Effective(RuleInfo rule, Severity? severity, bool underHypothesis = false)
     {
         var effective = severity ?? rule.DefaultSeverity;
+        // A report that rests on a hypothesis is capped at Warning by its caller whatever the rule's own range is:
+        // the cap says how sure the tool is, not how serious the rule is.
+        if (underHypothesis && effective == Severity.Warning && rule.LowestSeverity > Severity.Warning) return effective;
         if (effective < rule.LowestSeverity || effective > rule.HighestSeverity)
             throw new ArgumentOutOfRangeException(nameof(severity),
                 $"Rule {rule.Id} may only be reported between {rule.LowestSeverity} and {rule.HighestSeverity}, not {effective}.");
