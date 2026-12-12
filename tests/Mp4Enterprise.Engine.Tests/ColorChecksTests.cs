@@ -97,6 +97,7 @@ public sealed class ColorChecksTests
         {
             Bytes = TestFiles.FixtureBytes("avc_10bit_hdr10.mp4");
             var entry = Assert.Single(Snapshots.Open(Bytes).Movie.Tracks.First(t => t.IsVideo).Entries);
+            EntryOffset = entry.Offset;
             ColrBox = Assert.Single(entry.Children, c => c.Type == "colr");
             MdcvBox = Assert.Single(entry.Children, c => c.Type == "mdcv");
             ClliBox = Assert.Single(entry.Children, c => c.Type == "clli");
@@ -107,6 +108,7 @@ public sealed class ColorChecksTests
         }
 
         public byte[] Bytes { get; }
+        public long EntryOffset { get; }
         public ChildBoxInfo ColrBox { get; }
         public ChildBoxInfo MdcvBox { get; }
         public ChildBoxInfo ClliBox { get; }
@@ -132,6 +134,14 @@ public sealed class ColorChecksTests
         public Hdr10 FlipRange()
         {
             Bytes[ColrBox.PayloadOffset + 10] ^= 0x80;
+            return this;
+        }
+
+        /// <summary>The sample entry says it is 256 bytes longer than the stsd that holds it: it is cut, and children may lie beyond the cut.</summary>
+        public Hdr10 CutEntry()
+        {
+            Bytes[EntryOffset + 2]++;
+            Assert.True(Assert.Single(Snapshots.Open(Bytes).Movie.Tracks.First(t => t.IsVideo).Entries).Incomplete);
             return this;
         }
 
@@ -341,6 +351,17 @@ public sealed class ColorChecksTests
     }
 
     [Fact]
+    public void Case07_WithoutTheDescriptionFlag_CodesAreNotComparedWhateverTheyHold()
+    {
+        // The contract says the codes are null then. The stage does not lean on that.
+        var file = new Hdr10();
+        var flagOff = new VuiColour(true, true, 5, file.Colr.FullRange, false, 1, 1, 1);
+        var snapshot = Open(file.Bytes, file.Agreeing with { Colour = [Colour(1, 0, 59, flagOff)] });
+
+        Assert.Empty(Findings(snapshot));
+    }
+
+    [Fact]
     public void Case08_ARangeFlagThatDiffers_IsOneConflict()
     {
         var file = new Hdr10();
@@ -361,6 +382,16 @@ public sealed class ColorChecksTests
         var snapshot = Open(file.FlipRange().Bytes, file.Agreeing with { Colour = [Colour(1, 0, 59, nothing)] });
 
         Assert.Empty(Findings(snapshot, ColorRules.MetadataConflict));
+    }
+
+    [Fact]
+    public void Case09_WithoutTheSignalTypeFlag_TheRangeIsNotComparedWhateverItHolds()
+    {
+        var file = new Hdr10();
+        var flagOff = new VuiColour(true, false, null, !file.Colr.FullRange, false, null, null, null);
+        var snapshot = Open(file.Bytes, file.Agreeing with { Colour = [Colour(1, 0, 59, flagOff)] });
+
+        Assert.Empty(Findings(snapshot));
     }
 
     [Fact]
@@ -542,6 +573,41 @@ public sealed class ColorChecksTests
         Assert.Single(Findings(Open(movie, evidence), ColorRules.HdrIncomplete));
         // SDR: nothing to miss.
         Assert.Empty(Findings(Open(Movie(Entry(Colr(1, 1, 1))), evidence)));
+    }
+
+    [Fact]
+    public void Case14_ACutSampleEntry_DoesNotShowThatTheMdcvBoxIsMissing()
+    {
+        // The pair to case 14: the same file, but the entry is cut. A box that may lie beyond the cut is not "no box".
+        var file = new Hdr10();
+        var snapshot = Open(file.Free(file.MdcvBox, file.ClliBox).CutEntry().Bytes, file.ColourOnly);
+
+        Assert.Empty(Findings(snapshot, ColorRules.HdrIncomplete));
+        var hdr = Coverage(snapshot, "hdr-metadata");
+        Assert.Equal((CoverageState.Partial, "container-hdr-unreadable"), (hdr.State, hdr.Reason));
+        Assert.Equal("Sample entry 1 is cut; an mdcv or clli box beyond the cut was not seen.", hdr.Detail);
+    }
+
+    [Fact]
+    public void Case14_ACutSampleEntryWithItsMdcvBox_IsComparedAndStillSaysWhatWasNotSeen()
+    {
+        var file = new Hdr10();
+        var other = file.Mdcv with { MaxLuminance = 40_000_000 };
+        var snapshot = Open(file.CutEntry().Bytes, file.Agreeing with { Mastering = [Sei(1, 0, 59, other)] });
+
+        Assert.Equal("mdcv", Assert.Single(Findings(snapshot)).FieldPath);
+        Assert.Equal("container-hdr-unreadable", Coverage(snapshot, "hdr-metadata").Reason);
+    }
+
+    [Fact]
+    public void Case29_AHypothesisAlone_HoldsTheFindingBack()
+    {
+        // R4b does not lean on the analyzer setting ScanComplete to false next to a hypothesis.
+        var file = new Hdr10();
+        var snapshot = Open(file.Free(file.MdcvBox, file.ClliBox).Bytes, file.ColourOnly with { HypothesisedEntries = [1] });
+
+        Assert.Empty(Findings(snapshot, ColorRules.HdrIncomplete));
+        AssertMetadata(snapshot, CoverageState.Partial, "nal-length-size-hypothesised");
     }
 
     // R1 and R5: container colour that cannot be compared
@@ -819,6 +885,17 @@ public sealed class ColorChecksTests
         var hdr = Coverage(snapshot, "hdr-metadata");
         Assert.Equal("container-hdr-unreadable", hdr.Reason);
         Assert.Equal("The mdcv box of sample entry 1 is cut or shorter than its syntax and was not compared with the SEI messages. " + HdrScanSentence, hdr.Detail);
+    }
+
+    [Fact]
+    public void Case38_ManyUnreadableHdrBoxes_AreNamedFourTimesAndCounted()
+    {
+        var shortBox = new Mp4Atom("mdcv", new byte[10]);
+        var movie = Movie(Entry(Colr(9, 16, 9), shortBox, shortBox, shortBox, shortBox, shortBox, new Mp4Atom("clli", [0])));
+        var hdr = Coverage(Open(movie, Pq()), "hdr-metadata");
+
+        const string Sentence = "The mdcv box of sample entry 1 is cut or shorter than its syntax and was not compared with the SEI messages.";
+        Assert.Equal(string.Join(" ", Sentence, Sentence, Sentence, Sentence)[..^1] + ", and 2 more.", hdr.Detail);
     }
 
     [Fact]

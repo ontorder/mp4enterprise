@@ -48,14 +48,18 @@ internal static class ColorChecks
     private sealed class EntryState(SampleEntryInfo entry)
     {
         public int Index { get; } = entry.DescriptionIndex;
+        /// <summary>The entry is cut: children may lie beyond the cut, so a box that was not seen is not known to be absent.</summary>
+        public bool Cut { get; } = entry.Incomplete;
         /// <summary>colr boxes that are cut, have no payload or end before their fields.</summary>
         public int ColrUnreadable { get; set; }
         /// <summary>Readable colr boxes with colour codes (nclx, nclc). Exactly one is compared; two or more are ambiguous.</summary>
         public int ColrWithCodes { get; set; }
         public ColrInfo? Colr { get; set; }
         public ChildBoxInfo? ColrBox { get; set; }
-        /// <summary>Colour types of readable colr boxes without colour codes (an ICC profile, or a type this tool does not know).</summary>
-        public List<string> UnsupportedTypes { get; } = [];
+        /// <summary>Readable colr boxes without colour codes (an ICC profile, or a type this tool does not know).</summary>
+        public int Unsupported { get; set; }
+        /// <summary>The colour types of the first of them; no more are kept than coverage names.</summary>
+        public List<string> UnsupportedTypes { get; } = new(MaxNamed);
         public HdrBoxes<MasteringDisplay> Mdcv { get; } = new("mdcv");
         public HdrBoxes<ContentLightLevel?> Clli { get; } = new("clli");
 
@@ -87,8 +91,9 @@ internal static class ColorChecks
         var entries = new List<EntryState>(track.Entries.Count);
         foreach (var entry in track.Entries) entries.Add(Read(entry, subject));
 
-        // The evidence is complete when nothing of the bitstream is left unread that could hold HDR metadata.
-        var complete = color.ScanComplete && color.SeiUnparsedSamples == 0 && !color.RunsTruncated;
+        // The evidence is complete when nothing of the bitstream is left unread that could hold HDR metadata, and none of it rests on a
+        // guessed NAL length size (an analyzer reports such a scan as not complete; the stage does not lean on that).
+        var complete = color.ScanComplete && color.SeiUnparsedSamples == 0 && !color.RunsTruncated && color.HypothesisedEntries.Count == 0;
         var pqDeclared = false;
         var hdrIncomplete = false;
         foreach (var entry in entries)
@@ -107,7 +112,8 @@ internal static class ColorChecks
             // A run whose VUI was cut declares nothing that could be read: its Transfer is null and never counts here.
             var pq = entry.ComparableColr?.Transfer == 16 || colour.Any(run => run.Vui.Transfer == 16);
             pqDeclared |= pq;
-            if (pq && mastering.Count == 0 && entry.Mdcv.Children == 0 && complete) hdrIncomplete = true;
+            // "No mdcv box" is said of an entry that was read to its end only: a cut entry may hold one beyond the cut.
+            if (pq && mastering.Count == 0 && entry.Mdcv.Children == 0 && !entry.Cut && complete) hdrIncomplete = true;
         }
         if (hdrIncomplete)
             sink.Report(ColorRules.HdrIncomplete, subject,
@@ -150,7 +156,7 @@ internal static class ColorChecks
                     }
                     else
                     {
-                        state.UnsupportedTypes.Add(colr.TypeName);
+                        if (state.Unsupported++ < MaxNamed) state.UnsupportedTypes.Add(colr.TypeName);
                     }
                     break;
                 case "mdcv":
@@ -289,12 +295,27 @@ internal static class ColorChecks
 
     private readonly record struct Row(CoverageState State, string Reason, string Detail);
 
-    /// <summary>The first few sentences of one kind, then how many more there are.</summary>
-    private static string Limited(List<string> sentences)
+    /// <summary>
+    /// The sentences of one kind. The first few are written, the others only counted: an entry can hold as many child boxes as the box
+    /// scan allows, and coverage names four of them.
+    /// </summary>
+    private sealed class Sentences
     {
-        if (sentences.Count <= MaxNamed) return string.Join(" ", sentences);
-        var shown = string.Join(" ", sentences.Take(MaxNamed));
-        return shown[..^1] + $", and {Fmt.Dec(sentences.Count - MaxNamed)} more.";
+        private readonly List<string> shown = new(MaxNamed);
+        private int total;
+
+        public void Note<T>(T about, Func<T, string> sentence)
+        {
+            if (total++ < MaxNamed) shown.Add(sentence(about));
+        }
+
+        /// <summary>The first few sentences, then how many more there are. Null when there is none.</summary>
+        public string? Text()
+        {
+            if (total == 0) return null;
+            var text = string.Join(" ", shown);
+            return total <= MaxNamed ? text : text[..^1] + $", and {Fmt.Dec(total - MaxNamed)} more.";
+        }
     }
 
     /// <summary>The entry is named by the first row that applies; its Detail holds the sentence of every row that applies, in the order of the rows.</summary>
@@ -313,30 +334,50 @@ internal static class ColorChecks
     private static CoverageEntry MetadataCoverage(int track, List<EntryState> entries, BitstreamColorEvidence color)
     {
         var rows = new List<Row>();
-        void Add(CoverageState state, string reason, List<string> sentences)
+        void Add(CoverageState state, string reason, string? detail)
         {
-            if (sentences.Count > 0) rows.Add(new Row(state, reason, Limited(sentences)));
+            if (detail is not null) rows.Add(new Row(state, reason, detail));
         }
 
-        Add(CoverageState.Partial, "container-color-unreadable", [.. entries.Where(e => e.ColrUnreadable > 0)
-            .Select(e => $"The colr box of sample entry {Fmt.Dec(e.Index)} is cut or truncated and was not compared.")]);
-        Add(CoverageState.Partial, "ambiguous-container-color", [.. entries.Where(e => e.ColrAmbiguous)
-            .Select(e => $"Sample entry {Fmt.Dec(e.Index)} has {Fmt.Dec(e.ColrWithCodes)} colr boxes with colour codes; none was compared with the bitstream.")]);
+        var unreadable = new Sentences();
+        var ambiguous = new Sentences();
+        var unsupported = new Sentences();
+        foreach (var entry in entries)
+        {
+            if (entry.ColrUnreadable > 0)
+                unreadable.Note(entry.Index, static e => $"The colr box of sample entry {Fmt.Dec(e)} is cut or truncated and was not compared.");
+            if (entry.ColrAmbiguous)
+                ambiguous.Note((entry.Index, entry.ColrWithCodes),
+                    static e => $"Sample entry {Fmt.Dec(e.Index)} has {Fmt.Dec(e.ColrWithCodes)} colr boxes with colour codes; none was compared with the bitstream.");
+            // A sentence is written for the first few boxes only, and those are the ones whose type was kept.
+            for (var i = 0; i < entry.Unsupported; i++)
+                unsupported.Note((entry, i),
+                    static e => $"Sample entry {Fmt.Dec(e.entry.Index)} has a colr box of type {e.entry.UnsupportedTypes[e.i]} (ICC profile or unknown); its content is not interpreted.");
+        }
+        var cutVui = new Sentences();
+        foreach (var run in color.Colour)
+        {
+            if (run.Vui.Cut) cutVui.Note(run.Span, static span => $"The VUI of the SPS used in {span.Text} ends before its colour fields; it was not compared.");
+        }
+        var hypothesised = new Sentences();
+        foreach (var entry in color.HypothesisedEntries)
+            hypothesised.Note(entry,
+                static e => $"Sample entry {Fmt.Dec(e)} was parsed with a NAL length size the file does not declare; comparisons that use it rest on that guess.");
+
+        Add(CoverageState.Partial, "container-color-unreadable", unreadable.Text());
+        Add(CoverageState.Partial, "ambiguous-container-color", ambiguous.Text());
         var notUsed = rows.Count > 0;
         if (color.UnresolvedSamples > 0)
             Add(CoverageState.Partial, "parameter-sets-unresolved",
-                [$"{Fmt.Dec(color.UnresolvedSamples)} scanned sample(s) refer to parameter sets that were not found; their colour declaration is unknown."]);
-        Add(CoverageState.Partial, "bitstream-color-unreadable", [.. color.Colour.Where(run => run.Vui.Cut)
-            .Select(run => $"The VUI of the SPS used in {run.Span.Text} ends before its colour fields; it was not compared.")]);
+                $"{Fmt.Dec(color.UnresolvedSamples)} scanned sample(s) refer to parameter sets that were not found; their colour declaration is unknown.");
+        Add(CoverageState.Partial, "bitstream-color-unreadable", cutVui.Text());
         if (color.RunsTruncated)
-            Add(CoverageState.Partial, "history-limit", ["More colour or HDR changes were found than are recorded; later ones were not compared."]);
-        Add(CoverageState.Partial, "nal-length-size-hypothesised", [.. color.HypothesisedEntries
-            .Select(e => $"Sample entry {Fmt.Dec(e)} was parsed with a NAL length size the file does not declare; comparisons that use it rest on that guess.")]);
+            Add(CoverageState.Partial, "history-limit", "More colour or HDR changes were found than are recorded; later ones were not compared.");
+        Add(CoverageState.Partial, "nal-length-size-hypothesised", hypothesised.Text());
         if (!color.ScanComplete)
             Add(CoverageState.Partial, "bitstream-partially-scanned",
-                ["The bitstream scan of this track is not complete; colour was compared for the samples scanned only."]);
-        Add(CoverageState.Skipped, "unsupported-container-color", [.. entries.SelectMany(e => e.UnsupportedTypes
-            .Select(type => $"Sample entry {Fmt.Dec(e.Index)} has a colr box of type {type} (ICC profile or unknown); its content is not interpreted."))]);
+                "The bitstream scan of this track is not complete; colour was compared for the samples scanned only.");
+        Add(CoverageState.Skipped, "unsupported-container-color", unsupported.Text());
 
         // A colr box that is not compared is not used to decide whether HDR metadata is missing either.
         return Combine(track, Metadata, rows, notUsed ? HdrCheckNote : null) ?? CoverageEntry.Complete(Stage, track, Metadata);
@@ -346,32 +387,36 @@ internal static class ColorChecks
     private static CoverageEntry? HdrCoverage(int track, List<EntryState> entries, BitstreamColorEvidence color)
     {
         var rows = new List<Row>();
-        void Add(string reason, List<string> sentences)
+        void Add(string reason, string? detail)
         {
-            if (sentences.Count > 0) rows.Add(new Row(CoverageState.Partial, reason, Limited(sentences)));
+            if (detail is not null) rows.Add(new Row(CoverageState.Partial, reason, detail));
         }
 
-        var unreadable = new List<string>();
-        var ambiguous = new List<string>();
+        var unreadable = new Sentences();
+        var ambiguous = new Sentences();
         foreach (var entry in entries)
         {
             Note(entry.Index, entry.Mdcv.Type, entry.Mdcv.Unreadable, entry.Mdcv.Readable);
             Note(entry.Index, entry.Clli.Type, entry.Clli.Unreadable, entry.Clli.Readable);
+            // Not in the task's table: a cut entry is the other way a container HDR box can go unread.
+            if (entry.Cut) unreadable.Note(entry.Index, static e => $"Sample entry {Fmt.Dec(e)} is cut; an mdcv or clli box beyond the cut was not seen.");
         }
 
         void Note(int entry, string type, int unread, int read)
         {
             for (var i = 0; i < unread; i++)
-                unreadable.Add($"The {type} box of sample entry {Fmt.Dec(entry)} is cut or shorter than its syntax and was not compared with the SEI messages.");
-            if (read > 1) ambiguous.Add($"Sample entry {Fmt.Dec(entry)} has {Fmt.Dec(read)} {type} boxes; none was compared with the SEI messages.");
+                unreadable.Note((entry, type),
+                    static e => $"The {e.type} box of sample entry {Fmt.Dec(e.entry)} is cut or shorter than its syntax and was not compared with the SEI messages.");
+            if (read > 1)
+                ambiguous.Note((entry, type, read), static e => $"Sample entry {Fmt.Dec(e.entry)} has {Fmt.Dec(e.read)} {e.type} boxes; none was compared with the SEI messages.");
         }
 
-        Add("container-hdr-unreadable", unreadable);
-        Add("ambiguous-container-hdr", ambiguous);
+        Add("container-hdr-unreadable", unreadable.Text());
+        Add("ambiguous-container-hdr", ambiguous.Text());
         if (color.SeiUnparsedSamples > 0)
-            Add("sei-unparsed", [$"{Fmt.Dec(color.SeiUnparsedSamples)} sample(s) carry SEI data that was not read completely; HDR metadata in them was not compared."]);
+            Add("sei-unparsed", $"{Fmt.Dec(color.SeiUnparsedSamples)} sample(s) carry SEI data that was not read completely; HDR metadata in them was not compared.");
         if (!color.ScanComplete || color.RunsTruncated)
-            Add("bitstream-partially-scanned", ["The bitstream scan of this track is not complete; HDR SEI messages outside the scanned samples were not seen."]);
+            Add("bitstream-partially-scanned", "The bitstream scan of this track is not complete; HDR SEI messages outside the scanned samples were not seen.");
         return Combine(track, HdrMetadata, rows);
     }
 }

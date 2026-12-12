@@ -142,6 +142,11 @@ internal interface ITrackAnalysis
     /// <summary>Records the parameter sets / configuration of one epoch.</summary>
     void DescribeEpoch(int epoch, FieldRecorder recorder);
     IReadOnlyList<AnalysisFact> Facts { get; }
+    /// <summary>
+    /// What the bitstream declares about colour and HDR. Null only when the analyzer looked at every sample and found nothing, or when
+    /// the codec has no such declarations. A scan that did not finish hands out evidence with <see cref="BitstreamColorEvidence.ScanComplete"/>
+    /// false, also when it is empty: "not looked" must not read as "nothing there".
+    /// </summary>
     BitstreamColorEvidence? Color { get; }
 }
 
