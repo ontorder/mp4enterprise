@@ -1006,15 +1006,21 @@ public sealed class AvcHistoryTests
     private static CoverageEntry ColourCoverage(MediaSnapshot snapshot) => Assert.Single(snapshot.Coverage, c => c.Stage == ColorChecks.Stage && c.Scope == "metadata");
 
     [Fact]
-    public void Case26_ThroughThePipeline_AHypothesisedTrackIsNotComparedWithTheContainer()
+    public void Case26_ThroughThePipeline_AHypothesisedTrackIsComparedWithTheGuessVisible()
     {
-        // The colr box says BT.2020 and PQ, the VUI says BT.709: a conflict if the two were compared.
+        // The colr box says BT.2020 and PQ, the VUI says BT.709. S10 task 05 compares the two also when the samples were parsed with a
+        // NAL length size the file does not declare, and says so in every finding and in the coverage (task 02 made no comparison then).
         var entry = new Mp4AvcEntry { RawAvcC = [0x01, 0x64, 0x00, 0x1F], Colr = Mp4Colr.Hdr10 };
         var snapshot = Open(entry, Sample(SpsA.Nal(), Pps.Nal(), Idr(0)), Sample(Idr(1)), Sample(Idr(2)));
 
         var coverage = ColourCoverage(snapshot);
-        Assert.Equal((CoverageState.Partial, "changing-configuration"), (coverage.State, coverage.Reason));
-        Assert.DoesNotContain(snapshot.Listed, f => f.RuleId.StartsWith("color.", StringComparison.Ordinal));
+        Assert.Equal((CoverageState.Partial, "nal-length-size-hypothesised"), (coverage.State, coverage.Reason));
+        var conflicts = snapshot.Listed.Where(f => f.RuleId == ColorRules.MetadataConflict.Id).ToList();
+        Assert.Equal(3, conflicts.Count);
+        Assert.All(conflicts, f => Assert.Equal(Severity.Warning, f.Severity));
+        Assert.All(conflicts, f => Assert.EndsWith(" (the bitstream side was found by parsing with a NAL length size the file does not declare)", f.Message));
+        // PQ is declared and no mastering display was seen, but under a guess the evidence is never complete.
+        Assert.DoesNotContain(snapshot.Listed, f => f.RuleId == ColorRules.HdrIncomplete.Id);
     }
 
     [Fact]
@@ -1380,7 +1386,11 @@ public sealed class AvcHistoryTests
 
         Assert.Equal((CoverageState.Partial, "state-budget"), (run.Coverage.State, run.Coverage.Reason));
         Assert.Equal(0, run.Analysis.SamplesAnalyzed);
-        Assert.Null(run.Analysis.Color);
+        // The evidence is handed out empty and marked incomplete: the scan could not look, which is not "nothing to see".
+        var color = Color(run);
+        Assert.False(color.ScanComplete);
+        Assert.Empty(color.Colour);
+        Assert.Empty(color.Mastering);
         Assert.Empty(Facts(run, "history"));
         Assert.DoesNotContain(run.Analysis.Facts, f => f.Name.StartsWith("colour, ", StringComparison.Ordinal));
         AssertOnlyTheScanIsCovered(run);

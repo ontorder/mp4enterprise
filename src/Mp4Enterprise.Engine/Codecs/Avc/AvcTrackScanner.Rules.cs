@@ -504,14 +504,15 @@ internal sealed partial class AvcTrackScanner
     // Colour
 
     /// <summary>
-    /// The colour and HDR declarations of the samples scanned, with where they apply. Null when the scan has nothing at all to say about
-    /// colour: no run, no sample left undecoded or with unread SEI data, and no entry parsed under a hypothesis.
+    /// The colour and HDR declarations of the samples scanned, with where they apply. Null only when a complete scan has nothing at all
+    /// to say about colour (a track without samples, for one). A scan that stopped or left samples out hands its evidence out even
+    /// when it is empty: "nothing was seen" and "nothing could be looked at" are not the same, and the colour stage says which.
     /// </summary>
     private BitstreamColorEvidence? BuildColor(bool scanComplete, IReadOnlyList<int> hypothesised)
     {
         var evidence = history.ToEvidence(scanComplete, hypothesised);
         var empty = evidence.Colour.Count == 0 && evidence.Mastering.Count == 0 && evidence.ContentLight.Count == 0 && evidence.PreferredTransfer.Count == 0
             && evidence.UnresolvedSamples == 0 && evidence.SeiUnparsedSamples == 0 && hypothesised.Count == 0;
-        return empty ? null : evidence;
+        return empty && scanComplete ? null : evidence;
     }
 }
