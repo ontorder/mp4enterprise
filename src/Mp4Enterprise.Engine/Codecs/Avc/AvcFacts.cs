@@ -57,6 +57,17 @@ internal static class AvcFactBuilder
     public const string HypothesisGroup = "hypothesis";
     private const string HypothesisMark = "; rests on a NAL length size the file does not declare";
 
+    /// <summary>Group of the facts that say which samples each parameter-set generation is in force for.</summary>
+    public const string HistoryGroup = "history";
+    /// <summary>Value of a fact about a VUI field that lies after the point where the VUI ends.</summary>
+    public const string NotReadable = "not readable";
+    private const string NotReadableMeaning = "the VUI of this SPS ends before this field";
+    private const string NotDeclared = "not declared";
+    private const string ScannedMark = "; from the samples scanned";
+    private const string CutTextMark = "; the text is longer than 4,096 characters and was cut";
+    private const string NoSignalTypeMeaning = "video_signal_type_present_flag is 0: the stream declares neither colour description nor range. "
+        + "H.264 tells decoders to treat the colour as unspecified and the range as limited; that is a decoder rule, not a statement of this file.";
+
     private static readonly Dictionary<string, string> X264Settings = new(StringComparer.Ordinal)
     {
         ["cabac"] = "1 = CABAC entropy coding, 0 = CAVLC",
@@ -116,19 +127,23 @@ internal static class AvcFactBuilder
         ["filler"] = "filler data for constant bit rate"
     };
 
+    /// <param name="history">Where the colour, HDR, encoder and parameter-set values apply; the facts about them are built from its runs.</param>
+    /// <param name="sampled">Samples are left that the scan did not examine: every fact built from a run says that it comes from the samples scanned.</param>
     public static IReadOnlyList<AnalysisFact> Build(IReadOnlyList<AvcEntryState> entries, AvcCatalog catalog, AvcTrackTotals totals,
-        AvcObservationStore obs, int examined, AvcFingerprint fingerprint)
+        AvcObservationStore obs, int examined, AvcFingerprint fingerprint, AvcHistory history, bool sampled)
     {
         var facts = new List<AnalysisFact>(64);
+        var scanned = sampled ? ScannedMark : "";
         var guessed = AddHypotheses(facts, entries);
         AddScan(facts, obs.Count, examined);
         AddStream(facts, catalog, totals, examined);
         AddCoding(facts, entries, totals, examined);
         AddStructure(facts, catalog, totals, examined);
-        AddContainer(facts, entries, catalog, totals);
-        AddVui(facts, catalog);
-        AddHdr(facts, totals);
-        AddProducer(facts, totals);
+        AddContainer(facts, entries, catalog, totals, history, scanned);
+        AddVui(facts, catalog, history, scanned);
+        AddHdr(facts, history, scanned);
+        AddHistory(facts, history, scanned);
+        AddProducer(facts, history, scanned);
         if (examined > 0) facts.Add(new AnalysisFact("fingerprint", "structure", fingerprint.Hash, fingerprint.Summary));
         if (guessed) MarkHypothesis(facts);
         return facts;
@@ -426,9 +441,21 @@ internal static class AvcFactBuilder
         }
 
         var reorder = $"{totals.MaxReorderDepth}";
-        if (catalog.First?.Vui is { BitstreamRestriction: true } vui) reorder += $" (the VUI declares {vui.MaxNumReorderFrames})";
-        facts.Add(new AnalysisFact("gop", "reorder depth", reorder,
-            "most pictures decoded earlier but shown later than one picture, from the picture order counts; measured over the samples scanned"));
+        var reorderMeaning = "most pictures decoded earlier but shown later than one picture, from the picture order counts; measured over the samples scanned";
+        if (catalog.First?.Vui is { } vui)
+        {
+            // The declared limit is shown only when the bitstream restriction of the VUI was read.
+            if (!vui.Has(AvcVuiPart.Restriction))
+            {
+                reorder += $" (what the VUI declares is {NotReadable})";
+                reorderMeaning += "; " + NotReadableMeaning;
+            }
+            else if (vui.BitstreamRestriction)
+            {
+                reorder += $" (the VUI declares {vui.MaxNumReorderFrames})";
+            }
+        }
+        facts.Add(new AnalysisFact("gop", "reorder depth", reorder, reorderMeaning));
 
         if (totals.RecoverySamples > 0)
             facts.Add(new AnalysisFact("gop", "recovery points", Fmt.Dec(totals.RecoverySamples), "samples with a recovery-point SEI: random access points that are not IDR pictures (open GOP or gradual refresh)"));
@@ -438,7 +465,8 @@ internal static class AvcFactBuilder
 
     // Container level
 
-    private static void AddContainer(List<AnalysisFact> facts, IReadOnlyList<AvcEntryState> entries, AvcCatalog catalog, AvcTrackTotals totals)
+    private static void AddContainer(List<AnalysisFact> facts, IReadOnlyList<AvcEntryState> entries, AvcCatalog catalog, AvcTrackTotals totals,
+        AvcHistory history, string scanned)
     {
         var types = new List<string>(2);
         var lengths = new List<string>(2);
@@ -491,113 +519,281 @@ internal static class AvcFactBuilder
             facts.Add(new AnalysisFact("container", "sei messages", string.Join(", ", sei), "payload types of the SEI messages seen in the samples scanned"));
         if (totals.Atsc1Captions)
             facts.Add(new AnalysisFact("container", "closed captions", "ATSC A/53 caption data (GA94)", "ITU-T T.35 SEI message with the ATSC GA94 identifier"));
-        if (totals.OtherUserDataUuid is { } uuid)
-            facts.Add(new AnalysisFact("container", "user data", uuid, "UUID of a user_data_unregistered SEI message that is not x264's"));
+        var ids = history.UserData;
+        if (ids.Count > 0)
+        {
+            var several = ids.Count > 1 || history.UserDataTruncated;
+            facts.Add(new AnalysisFact("container", "user data", string.Join(", ", ids.Select(static id => id.Uuid)) + (history.UserDataTruncated ? " and more" : ""),
+                (several ? "UUIDs of user_data_unregistered SEI messages that are not x264's" : "UUID of a user_data_unregistered SEI message that is not x264's") + scanned));
+        }
     }
 
     // VUI
 
-    private static void AddVui(List<AnalysisFact> facts, AvcCatalog catalog)
+    /// <summary>
+    /// The VUI facts describe the SPS of the first colour run: the SPS the samples use, not merely the first one the track holds. With
+    /// several runs they say which one they describe, and colour gets one fact per run. When no sample said which SPS is in force
+    /// (none was scanned, or none could be decoded) the first SPS the track holds is described, as a declaration of where it stands.
+    /// A field the VUI ends before is "not readable": it is neither shown nor called absent.
+    /// </summary>
+    private static void AddVui(List<AnalysisFact> facts, AvcCatalog catalog, AvcHistory history, string scanned)
     {
-        if (catalog.Items.Count == 0) return;
-        var item = catalog.Items[0];
-        var sps = item.Sps;
-        var basis = item.InBand ? "from the VUI of the first in-band SPS" : "from the VUI of the SPS in the avcC box";
+        var runs = history.Colour.Runs();
+        AvcSps sps;
+        string basis;
+        string tail;
+        if (runs.Count > 0)
+        {
+            sps = runs[0].Value.Sps;
+            basis = VuiBasis(catalog, sps);
+            tail = (runs.Count > 1 ? $"; from the first of {HowMany(runs.Count, history.Colour.Truncated)} colour runs, {runs[0].Span.Text}" : "") + scanned;
+        }
+        else
+        {
+            if (catalog.Items.Count == 0) return;
+            var item = catalog.Items[0];
+            sps = item.Sps;
+            basis = item.InBand ? "from the VUI of the first in-band SPS" : "from the VUI of the SPS in the avcC box";
+            tail = item.InBand ? scanned : "";
+        }
 
         if (sps.Vui is not { } vui)
         {
-            facts.Add(new AnalysisFact("vui", "vui", "absent", "vui_parameters_present_flag is 0 or the VUI could not be read"));
+            facts.Add(new AnalysisFact("vui", "vui", "absent", "vui_parameters_present_flag is 0 or the VUI could not be read" + tail));
+            if (runs.Count > 1) AddColourRuns(facts, runs, scanned);
             return;
         }
 
-        facts.Add(new AnalysisFact("vui", "vui", "present", basis));
-        if (vui.TimingInfoPresent && vui.FramesPerSecond > 0)
+        void Unreadable(string name) => facts.Add(new AnalysisFact("vui", name, NotReadable, NotReadableMeaning + tail));
+
+        facts.Add(new AnalysisFact("vui", "vui", "present", basis + tail));
+        if (!vui.Has(AvcVuiPart.Timing))
+        {
+            Unreadable("frame rate");
+        }
+        else if (vui.TimingInfoPresent && vui.FramesPerSecond > 0)
         {
             facts.Add(new AnalysisFact("vui", "frame rate", $"{Num(vui.FramesPerSecond)} fps",
-                $"time_scale {vui.TimeScale} / (2 x num_units_in_tick {vui.NumUnitsInTick}), fixed_frame_rate_flag {(vui.FixedFrameRate ? 1 : 0)}; {basis}"));
+                $"time_scale {vui.TimeScale} / (2 x num_units_in_tick {vui.NumUnitsInTick}), fixed_frame_rate_flag {(vui.FixedFrameRate ? 1 : 0)}; {basis}{tail}"));
         }
-        if (vui.AspectRatioInfoPresent)
+        if (!vui.Has(AvcVuiPart.AspectRatio))
+        {
+            Unreadable("sample aspect ratio");
+        }
+        else if (vui.AspectRatioInfoPresent)
         {
             var ratio = vui.AspectRatioIdc == 255 ? $"{vui.SarWidth}:{vui.SarHeight}"
                 : AvcNames.SampleAspectRatio(vui.AspectRatioIdc) is { } sar ? $"{sar.Width}:{sar.Height}" : $"reserved ({vui.AspectRatioIdc})";
-            facts.Add(new AnalysisFact("vui", "sample aspect ratio", ratio, $"aspect_ratio_idc {vui.AspectRatioIdc}; {basis}"));
+            facts.Add(new AnalysisFact("vui", "sample aspect ratio", ratio, $"aspect_ratio_idc {vui.AspectRatioIdc}; {basis}{tail}"));
         }
-        if (vui.VideoSignalTypePresent)
+
+        if (runs.Count > 1)
+        {
+            AddColourRuns(facts, runs, scanned);
+        }
+        else if (!vui.Has(AvcVuiPart.SignalType))
+        {
+            Unreadable("colour description");
+            Unreadable("colour range");
+        }
+        else if (vui.VideoSignalTypePresent)
         {
             if (vui.ColourDescriptionPresent)
             {
                 facts.Add(new AnalysisFact("vui", "colour description",
                     $"{ColorCodes.PrimariesName(vui.ColourPrimaries)}; {ColorCodes.TransferName(vui.TransferCharacteristics)}; {ColorCodes.MatrixName(vui.MatrixCoefficients)}",
-                    $"colour_primaries {vui.ColourPrimaries}, transfer_characteristics {vui.TransferCharacteristics}, matrix_coefficients {vui.MatrixCoefficients} (ITU-T H.273); {basis}"));
+                    $"colour_primaries {vui.ColourPrimaries}, transfer_characteristics {vui.TransferCharacteristics}, matrix_coefficients {vui.MatrixCoefficients} (ITU-T H.273); {basis}{tail}"));
             }
             else
             {
-                facts.Add(new AnalysisFact("vui", "colour description", "not described", $"video_signal_type_present_flag is 1 but colour_description_present_flag is 0; {basis}"));
+                facts.Add(new AnalysisFact("vui", "colour description", NotDeclared, $"video_signal_type_present_flag is 1 but colour_description_present_flag is 0; {basis}{tail}"));
             }
-            facts.Add(new AnalysisFact("vui", "colour range", vui.FullRange ? "full" : "limited", $"video_full_range_flag {(vui.FullRange ? 1 : 0)}; {basis}"));
+            facts.Add(new AnalysisFact("vui", "colour range", vui.FullRange ? "full" : "limited", $"video_full_range_flag {(vui.FullRange ? 1 : 0)}; {basis}{tail}"));
         }
         else
         {
-            facts.Add(new AnalysisFact("vui", "colour description", "not signalled", "video_signal_type_present_flag is 0: decoders assume unspecified colour and limited range"));
+            facts.Add(new AnalysisFact("vui", "colour description", NotDeclared, NoSignalTypeMeaning + tail));
         }
-        if (vui.ChromaLocInfoPresent)
-            facts.Add(new AnalysisFact("vui", "chroma sample location", $"top field {vui.ChromaSampleLocTop}, bottom field {vui.ChromaSampleLocBottom}", basis));
-        facts.Add(new AnalysisFact("vui", "bitstream restriction",
-            vui.BitstreamRestriction ? $"max_num_reorder_frames {vui.MaxNumReorderFrames}, max_dec_frame_buffering {vui.MaxDecFrameBuffering}" : "absent",
-            vui.BitstreamRestriction ? basis : "bitstream_restriction_flag is 0: a decoder has to assume the worst case for output delay"));
-        var hrd = vui.NalHrd is not null && vui.VclHrd is not null ? "NAL and VCL" : vui.NalHrd is not null ? "NAL" : vui.VclHrd is not null ? "VCL" : "absent";
-        facts.Add(new AnalysisFact("vui", "hrd parameters", hrd, basis));
-        if (vui.PicStructPresent)
-            facts.Add(new AnalysisFact("vui", "pic_struct", "present in picture timing SEI", $"pic_struct_present_flag is 1; {basis}"));
+
+        if (!vui.Has(AvcVuiPart.ChromaLocation))
+            Unreadable("chroma sample location");
+        else if (vui.ChromaLocInfoPresent)
+            facts.Add(new AnalysisFact("vui", "chroma sample location", $"top field {vui.ChromaSampleLocTop}, bottom field {vui.ChromaSampleLocBottom}", basis + tail));
+
+        if (!vui.Has(AvcVuiPart.Restriction))
+        {
+            Unreadable("bitstream restriction");
+        }
+        else
+        {
+            facts.Add(new AnalysisFact("vui", "bitstream restriction",
+                vui.BitstreamRestriction ? $"max_num_reorder_frames {vui.MaxNumReorderFrames}, max_dec_frame_buffering {vui.MaxDecFrameBuffering}" : "absent",
+                (vui.BitstreamRestriction ? basis : "bitstream_restriction_flag is 0: a decoder has to assume the worst case for output delay") + tail));
+        }
+
+        if (!vui.Has(AvcVuiPart.Hrd))
+        {
+            Unreadable("hrd parameters");
+        }
+        else
+        {
+            var hrd = vui.NalHrd is not null && vui.VclHrd is not null ? "NAL and VCL" : vui.NalHrd is not null ? "NAL" : vui.VclHrd is not null ? "VCL" : "absent";
+            facts.Add(new AnalysisFact("vui", "hrd parameters", hrd, basis + tail));
+        }
+
+        if (!vui.Has(AvcVuiPart.PicStruct))
+            Unreadable("pic_struct");
+        else if (vui.PicStructPresent)
+            facts.Add(new AnalysisFact("vui", "pic_struct", "present in picture timing SEI", $"pic_struct_present_flag is 1; {basis}{tail}"));
+    }
+
+    /// <summary>Where the SPS the facts describe comes from. The wording for the first SPS of the track is the one these facts always had.</summary>
+    private static string VuiBasis(AvcCatalog catalog, AvcSps sps)
+    {
+        var items = catalog.Items;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (!ReferenceEquals(item.Sps, sps) && !(item.Sps.Raw ?? []).AsSpan().SequenceEqual(sps.Raw ?? [])) continue;
+            if (i == 0) return item.InBand ? "from the VUI of the first in-band SPS" : "from the VUI of the SPS in the avcC box";
+            return $"from the VUI of the {item.Origin}";
+        }
+        return "from the VUI of the SPS these samples use";
+    }
+
+    /// <summary>One fact per colour run. A part the stream does not declare reads "not declared"; a default a decoder would use is never shown as a value.</summary>
+    private static void AddColourRuns(List<AnalysisFact> facts, List<AvcHistoryRun<AvcColourKey>> runs, string scanned)
+    {
+        const string Basis = "from the VUI of the SPS in force for these samples";
+        foreach (var run in runs)
+        {
+            var colour = run.Value.Vui;
+            string value;
+            string meaning;
+            if (colour.Cut)
+            {
+                value = NotReadable;
+                meaning = NotReadableMeaning;
+            }
+            else if (!colour.VuiPresent)
+            {
+                value = NotDeclared;
+                meaning = "the SPS in force for these samples has no VUI: the stream declares neither colour description nor range";
+            }
+            else if (!colour.SignalTypePresent)
+            {
+                value = NotDeclared;
+                meaning = NoSignalTypeMeaning;
+            }
+            else
+            {
+                var full = colour.FullRange == true;
+                var range = full ? "full range" : "limited range";
+                if (colour.DescriptionPresent && colour.Primaries is { } primaries && colour.Transfer is { } transfer && colour.Matrix is { } matrix)
+                {
+                    value = $"{ColorCodes.PrimariesName(primaries)}; {ColorCodes.TransferName(transfer)}; {ColorCodes.MatrixName(matrix)}; {range}";
+                    meaning = $"colour_primaries {primaries}, transfer_characteristics {transfer}, matrix_coefficients {matrix} (ITU-T H.273), video_full_range_flag {(full ? 1 : 0)}; {Basis}";
+                }
+                else
+                {
+                    value = $"{NotDeclared}; {NotDeclared}; {NotDeclared}; {range}";
+                    meaning = $"video_signal_type_present_flag is 1 but colour_description_present_flag is 0, video_full_range_flag {(full ? 1 : 0)}; {Basis}";
+                }
+            }
+            facts.Add(new AnalysisFact("vui", $"colour, {run.Span.Text}", value, meaning + scanned));
+        }
     }
 
     // Colour and HDR SEI
 
-    private static void AddHdr(List<AnalysisFact> facts, AvcTrackTotals totals)
+    /// <summary>The HDR SEI values with the samples that carry them. A list with one run keeps the plain fact name; with more, each run is named by its samples.</summary>
+    private static void AddHdr(List<AnalysisFact> facts, AvcHistory history, string scanned)
     {
-        if (totals.Mastering is { } mastering)
+        var mastering = history.Mastering.Runs();
+        foreach (var run in mastering)
         {
+            var value = run.Value;
             var parts = new List<string>(3);
             string[] names = ["G", "B", "R"];
-            for (var i = 0; i < mastering.PrimariesX.Length && i < 3; i++)
-                parts.Add($"{names[i]} ({Num(mastering.PrimariesX[i] * 0.00002)}, {Num(mastering.PrimariesY[i] * 0.00002)})");
-            facts.Add(new AnalysisFact("hdr", "mastering display",
-                $"{Num(mastering.MinNits)} to {Num(mastering.MaxNits)} cd/m2; primaries {string.Join(" ", parts)}; white point ({Num(mastering.WhiteX * 0.00002)}, {Num(mastering.WhiteY * 0.00002)})",
-                "mastering display colour volume SEI (payload 137); the primaries are listed in the order of the SEI syntax: green, blue, red"));
+            for (var i = 0; i < value.PrimariesX.Length && i < 3; i++)
+                parts.Add($"{names[i]} ({Num(value.PrimariesX[i] * 0.00002)}, {Num(value.PrimariesY[i] * 0.00002)})");
+            facts.Add(new AnalysisFact("hdr", RunName("mastering display", run.Span, mastering.Count),
+                $"{Num(value.MinNits)} to {Num(value.MaxNits)} cd/m2; primaries {string.Join(" ", parts)}; white point ({Num(value.WhiteX * 0.00002)}, {Num(value.WhiteY * 0.00002)})",
+                "mastering display colour volume SEI (payload 137); the primaries are listed in the order of the SEI syntax: green, blue, red" + scanned));
         }
-        if (totals.ContentLight is { } light)
+        var light = history.ContentLight.Runs();
+        foreach (var run in light)
         {
-            facts.Add(new AnalysisFact("hdr", "content light level", $"MaxCLL {light.MaxContentLightLevel} cd/m2, MaxFALL {light.MaxFrameAverageLightLevel} cd/m2",
-                "content light level information SEI (payload 144)"));
+            facts.Add(new AnalysisFact("hdr", RunName("content light level", run.Span, light.Count),
+                $"MaxCLL {run.Value.MaxContentLightLevel} cd/m2, MaxFALL {run.Value.MaxFrameAverageLightLevel} cd/m2",
+                "content light level information SEI (payload 144)" + scanned));
         }
-        if (totals.PreferredTransfer >= 0)
+        var transfer = history.PreferredTransfer.Runs();
+        foreach (var run in transfer)
         {
-            facts.Add(new AnalysisFact("hdr", "alternative transfer", $"{ColorCodes.TransferName(totals.PreferredTransfer)} ({totals.PreferredTransfer})",
-                "preferred_transfer_characteristics of the alternative transfer characteristics SEI (payload 147)"));
+            facts.Add(new AnalysisFact("hdr", RunName("alternative transfer", run.Span, transfer.Count), $"{ColorCodes.TransferName(run.Value)} ({run.Value})",
+                "preferred_transfer_characteristics of the alternative transfer characteristics SEI (payload 147)" + scanned));
+        }
+    }
+
+    private static string RunName(string name, SampleSpan span, int runs) => runs == 1 ? name : $"{name}, {span.Text}";
+
+    /// <summary>The number of runs of a list; a list that stopped at its limit holds fewer than the samples have, and the number says so.</summary>
+    private static string HowMany(int runs, bool truncated) => truncated ? $"more than {Fmt.Dec(runs)}" : Fmt.Dec(runs);
+
+    // Parameter-set history
+
+    /// <summary>Which samples each parameter-set generation is in force for. Only said when there is more than one stretch: a single one is the whole scan.</summary>
+    private static void AddHistory(List<AnalysisFact> facts, AvcHistory history, string scanned)
+    {
+        var runs = history.Epochs.Runs();
+        if (runs.Count <= 1) return;
+        foreach (var run in runs)
+        {
+            facts.Add(new AnalysisFact(HistoryGroup, $"configuration {Fmt.Dec(run.Value + 1L)}", run.Span.Text,
+                "parameter-set generation in force for these samples; see the configurations below" + scanned));
         }
     }
 
     // Producer
 
-    private static void AddProducer(List<AnalysisFact> facts, AvcTrackTotals totals)
+    /// <summary>
+    /// The x264 settings text. The facts describe the first text; when the stream carries several, each of them says so and every
+    /// further text gets a fact of its own, so that no setting reads as valid for the whole track.
+    /// </summary>
+    private static void AddProducer(List<AnalysisFact> facts, AvcHistory history, string scanned)
     {
-        if (totals.X264Banner is not { } banner) return;
+        var texts = history.EncoderTexts.Runs();
+        if (texts.Count == 0) return;
         const string Basis = "from the encoder settings string in an SEI user_data_unregistered message (x264 UUID dc45e9bd-e6d9-48b7-962c-d820d923eeef)";
+        const string Unread = "; the text could not be read in detail";
 
-        if (AvcX264Info.Parse(banner) is not { } info)
+        var first = texts[0];
+        var tail = (texts.Count > 1 ? $"; from the first of {HowMany(texts.Count, history.EncoderTexts.Truncated)} encoder texts, {first.Span.Text}" : "")
+            + (first.Value.Cut ? CutTextMark : "") + scanned;
+        if (AvcX264Info.Parse(first.Value.Text) is { } info)
         {
-            facts.Add(new AnalysisFact("producer", "producer", "x264", $"{Basis}; the text could not be read in detail"));
-            return;
+            facts.Add(new AnalysisFact("producer", "producer", $"x264 core {info.Core}", Basis + tail));
+            if (info.Revision.Length > 0) facts.Add(new AnalysisFact("producer", "revision", info.Revision, Basis + tail));
+            if (info.Options.Length > 0)
+                facts.Add(new AnalysisFact("producer", "options", info.Options.Length <= MaxOptionsText ? info.Options : info.Options[..MaxOptionsText] + "...", Basis + tail));
+            foreach (var pair in info.Settings)
+            {
+                if (!X264Settings.TryGetValue(pair.Key, out var description)) continue;
+                facts.Add(new AnalysisFact("x264", pair.Key, pair.Value, $"{description}; from the encoder settings string in the SEI user data{tail}"));
+            }
+        }
+        else
+        {
+            facts.Add(new AnalysisFact("producer", "producer", "x264", Basis + Unread + tail));
         }
 
-        facts.Add(new AnalysisFact("producer", "producer", $"x264 core {info.Core}", Basis));
-        if (info.Revision.Length > 0) facts.Add(new AnalysisFact("producer", "revision", info.Revision, Basis));
-        if (info.Options.Length > 0)
-            facts.Add(new AnalysisFact("producer", "options", info.Options.Length <= MaxOptionsText ? info.Options : info.Options[..MaxOptionsText] + "...", Basis));
-        foreach (var pair in info.Settings)
+        for (var i = 1; i < texts.Count; i++)
         {
-            if (!X264Settings.TryGetValue(pair.Key, out var description)) continue;
-            facts.Add(new AnalysisFact("x264", pair.Key, pair.Value, $"{description}; from the encoder settings string in the SEI user data"));
+            var run = texts[i];
+            var further = AvcX264Info.Parse(run.Value.Text);
+            facts.Add(new AnalysisFact("producer", $"producer, {run.Span.Text}", further is null ? "x264" : $"x264 core {further.Core}",
+                Basis + (further is null ? Unread : "") + (run.Value.Cut ? CutTextMark : "") + scanned));
         }
     }
 }

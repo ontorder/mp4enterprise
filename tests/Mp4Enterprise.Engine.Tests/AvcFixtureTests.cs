@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
+using Mp4Enterprise.Engine.Codecs;
 using Mp4Enterprise.Engine.Codecs.Avc;
 using Mp4Enterprise.Engine.Fields;
 
@@ -261,14 +262,24 @@ public sealed partial class AvcFixtureTests
         Assert.Contains("MaxCLL 1000", Fact(run, "hdr", "content light level"), StringComparison.Ordinal);
         Assert.Contains("content light level (144)", Fact(run, "container", "sei messages"), StringComparison.Ordinal);
 
+        // The evidence says where each value applies: one colour run and one run per HDR message over the whole track (S10 task 02, case 21).
         var color = run.Analysis.Color;
         Assert.NotNull(color);
-        Assert.Equal(9, color.ColourPrimaries);
-        Assert.Equal(16, color.TransferCharacteristics);
-        Assert.Equal(9, color.MatrixCoefficients);
-        Assert.Equal(10, color.BitDepthLuma);
-        Assert.Equal(1000, color.ContentLight!.Value.MaxContentLightLevel);
-        Assert.Equal(400, color.ContentLight!.Value.MaxFrameAverageLightLevel);
+        var colour = Assert.Single(color.Colour);
+        Assert.Equal((9, 16, 9), (colour.Vui.Primaries, colour.Vui.Transfer, colour.Vui.Matrix));
+        Assert.Equal(10, colour.BitDepthLuma);
+        Assert.Equal(1, colour.Entry);
+        Assert.Equal(new SampleSpan(0, fixture.Track.Index.Count - 1, fixture.Track.Index.Count), colour.Span);
+        Assert.Single(color.Mastering);
+        var light = Assert.Single(color.ContentLight);
+        Assert.Equal(1000, light.Value.MaxContentLightLevel);
+        Assert.Equal(400, light.Value.MaxFrameAverageLightLevel);
+        Assert.True(color.ScanComplete);
+        Assert.False(color.RunsTruncated);
+        Assert.Equal((0, 0), (color.UnresolvedSamples, color.SeiUnparsedSamples));
+        Assert.Empty(color.HypothesisedEntries);
+        Assert.Equal(CoverageState.Complete, Assert.Single(run.Outcome.Coverage).State);
+        Assert.False(run.Has(AvcRules.SeiMalformed));
     }
 
     [Fact]

@@ -58,7 +58,7 @@ internal sealed class AacTrackAnalysis : ITrackAnalysis
     public int SamplesAnalyzed { get; }
     public int EpochCount => epochs.Count;
     public IReadOnlyList<AnalysisFact> Facts { get; }
-    public BitstreamColorInfo? Color => null;
+    public BitstreamColorEvidence? Color => null;
     public IReadOnlyList<AacEpoch> Epochs => epochs;
 
     public ObservationHead HeadAt(int sample)

@@ -24,50 +24,50 @@ internal sealed class AvcEpoch
     public int FirstSample { get; set; } = -1;
 }
 
-internal sealed class AvcEpochTable(AnalysisBudget budget)
+/// <summary>
+/// The parameter-set generations of one track. A generation that cannot be created is never replaced by an existing one: the
+/// table says why it could not (<see cref="Full"/>, <see cref="Refused"/>) and the caller stops recording.
+/// </summary>
+/// <param name="budget">Charged for every generation that is kept.</param>
+/// <param name="maxEpochs">How many generations the table holds; tests lower it to reach the limit with a few samples.</param>
+internal sealed class AvcEpochTable(AnalysisBudget budget, int maxEpochs = AvcEpochTable.MaxEpochs)
 {
+    /// <summary>A sample refers to its generation with 16 bits.</summary>
     public const int MaxEpochs = ushort.MaxValue;
+    /// <summary>Returned instead of a generation number: the table holds as many generations as it can.</summary>
+    public const int Full = -1;
+    /// <summary>Returned instead of a generation number: the state budget refused the memory for the generation.</summary>
+    public const int Refused = -2;
 
+    private readonly int limit = Math.Clamp(maxEpochs, 1, MaxEpochs);
     private readonly List<AvcEpoch> epochs = [];
     private readonly Dictionary<(int Parent, ulong Hash), int> derived = [];
 
     public int Count => epochs.Count;
+    /// <summary>How many generations the table can hold.</summary>
+    public int Limit => limit;
     public AvcEpoch this[int index] => epochs[index];
-    /// <summary>True once an epoch could not be created (too many, or the state budget refused); the last epoch then stands in for the following ones.</summary>
-    public bool Overflowed { get; private set; }
-    public bool StateRefused { get; private set; }
 
+    /// <returns>The number of the new root generation, or <see cref="Full"/> or <see cref="Refused"/> (both negative) when none was created.</returns>
     public int AddRoot(ushort entry, AvcSps? sps)
     {
-        if (epochs.Count >= MaxEpochs || !budget.TryReserveState(256))
-        {
-            Overflowed = true;
-            StateRefused |= epochs.Count < MaxEpochs;
-            return epochs.Count - 1;
-        }
+        if (epochs.Count >= limit) return Full;
+        if (!budget.TryReserveState(256)) return Refused;
         epochs.Add(new AvcEpoch { Entry = entry, Sps = sps });
         return epochs.Count - 1;
     }
 
     /// <summary>The epoch that follows <paramref name="parent"/> once <paramref name="sets"/> have arrived; an equal earlier derivation is reused.</summary>
+    /// <returns>The generation number, or <see cref="Full"/> or <see cref="Refused"/> (both negative) when a new one was needed and not created.</returns>
     public int Derive(int parent, IReadOnlyList<AvcStoredSet> sets, AvcSps? newSps)
     {
         var hash = Hash(sets);
         if (derived.TryGetValue((parent, hash), out var found) && Same(epochs[found].Added, sets)) return found;
 
+        if (epochs.Count >= limit) return Full;
         long cost = 256;
         foreach (var set in sets) cost += set.Raw.Length * 2L + 64;
-        if (epochs.Count >= MaxEpochs)
-        {
-            Overflowed = true;
-            return parent;
-        }
-        if (!budget.TryReserveState(cost))
-        {
-            Overflowed = true;
-            StateRefused = true;
-            return parent;
-        }
+        if (!budget.TryReserveState(cost)) return Refused;
 
         var epoch = new AvcEpoch { Parent = parent, Entry = epochs[parent].Entry, Sps = newSps ?? epochs[parent].Sps };
         epoch.Added.AddRange(sets);

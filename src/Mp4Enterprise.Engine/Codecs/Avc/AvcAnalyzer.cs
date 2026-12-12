@@ -1,19 +1,33 @@
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Assessment;
 using Mp4Enterprise.Engine.Common;
+using Mp4Enterprise.Engine.Fields;
 using Mp4Enterprise.Engine.Formats.IsoBmff;
 using Mp4Enterprise.Engine.IO;
 
 namespace Mp4Enterprise.Engine.Codecs.Avc;
 
+/// <summary>Limits of the H.264 scan that tests lower to reach them with a few samples, and a hook for them. Production uses the defaults.</summary>
+internal sealed record AvcScanSettings
+{
+    public static AvcScanSettings Default { get; } = new();
+
+    /// <summary>Parameter-set generations one track can have (<see cref="AvcEpochTable.MaxEpochs"/>).</summary>
+    public int MaxEpochs { get; init; } = AvcEpochTable.MaxEpochs;
+    /// <summary>Parameter-set changes a page replays to rebuild the sets of a sample or a generation.</summary>
+    public int MaxChain { get; init; } = AvcTrackAnalysis.DefaultMaxChain;
+    /// <summary>Called with the zero-based number of each sample once it is recorded and everything it brought is kept.</summary>
+    public Action<int>? SampleRecorded { get; init; }
+}
+
 /// <summary>Bitstream analysis of H.264/AVC tracks (sample entries avc1, avc2, avc3, avc4).</summary>
-internal sealed class AvcAnalyzer : ICodecAnalyzer
+internal sealed class AvcAnalyzer(AvcScanSettings? settings = null) : ICodecAnalyzer
 {
     public string Name => "avc";
 
     public bool Handles(string sampleEntryType) => sampleEntryType is "avc1" or "avc2" or "avc3" or "avc4";
 
-    public TrackAnalysisOutcome Analyze(TrackAnalysisContext context) => new AvcTrackScanner(context).Run();
+    public TrackAnalysisOutcome Analyze(TrackAnalysisContext context) => new AvcTrackScanner(context, settings ?? AvcScanSettings.Default).Run();
 }
 
 /// <summary>What the analyzer keeps about one sample entry of the track.</summary>
@@ -37,7 +51,11 @@ internal sealed class AvcEntryState(SampleEntryInfo info)
     public bool SizeChecked { get; set; }
 }
 
-/// <summary>Counters and first sightings collected while scanning, shared with the fact builder and the fingerprint.</summary>
+/// <summary>
+/// Counters and first sightings collected while scanning, shared with the fact builder and the fingerprint. Values that can change
+/// along the track (colour, HDR messages, encoder text, user-data identifiers) are not here: <see cref="AvcHistory"/> keeps them with
+/// the samples they apply to.
+/// </summary>
 internal sealed class AvcTrackTotals
 {
     public const int FeatureSlots = 32;
@@ -48,12 +66,7 @@ internal sealed class AvcTrackTotals
     public ulong SeiTypes;
     public byte SeiHdrTypes;
     public bool SeiOther;
-    public string? X264Banner;
-    public string? OtherUserDataUuid;
     public bool Atsc1Captions;
-    public MasteringDisplay? Mastering;
-    public ContentLightLevel? ContentLight;
-    public int PreferredTransfer = -1;
     public readonly int[] SliceHistogram = new int[18];
     public int Idr, I, P, B, Other, Unknown;
     public int FieldSamples, FieldPairSamples, MbaffSamples, Mmco5Samples, RecoverySamples, InbandSetSamples, AudSamples;
@@ -61,7 +74,6 @@ internal sealed class AvcTrackTotals
     public bool PyramidSeen;
     public readonly Dictionary<int, int> KeyIntervals = [];
     public int MaxReorderDepth;
-    public bool EpochsTruncated;
 
     private static int[] CreateFirstSamples()
     {
@@ -102,11 +114,6 @@ internal sealed class AvcTrackTotals
         SeiHdrTypes |= sei.HdrTypeMask;
         SeiOther |= sei.OtherTypes;
         Atsc1Captions |= sei.Atsc1Captions;
-        X264Banner ??= sei.X264Banner;
-        OtherUserDataUuid ??= sei.OtherUserDataUuid;
-        Mastering ??= sei.Mastering;
-        ContentLight ??= sei.ContentLight;
-        if (PreferredTransfer < 0 && sei.PreferredTransfer >= 0) PreferredTransfer = sei.PreferredTransfer;
     }
 
     public void AddFeatures(AvcFeature features, int sample)
@@ -145,6 +152,8 @@ internal sealed partial class AvcTrackScanner
     private readonly AvcAccessUnitWalker walker = new();
     private readonly AvcObservationStore obs;
     private readonly AvcEpochTable epochs;
+    private readonly AvcHistory history;
+    private readonly AvcScanSettings settings;
     private readonly AvcEntryState[] entries;
     private readonly AvcTrackTotals totals = new();
     private readonly List<AvcStoredSet> pending = [];
@@ -162,9 +171,12 @@ internal sealed partial class AvcTrackScanner
     private bool anyHypothesis;
     private int scanned;
     private long planned;
+    /// <summary>The sample (zero-based) that needed a parameter-set generation the full table could not hold; the scan stopped there.</summary>
+    private int limitSample = -1;
 
-    public AvcTrackScanner(TrackAnalysisContext context)
+    public AvcTrackScanner(TrackAnalysisContext context, AvcScanSettings? scanSettings = null)
     {
+        settings = scanSettings ?? AvcScanSettings.Default;
         ctx = context;
         track = context.Track;
         index = track.Index;
@@ -174,7 +186,9 @@ internal sealed partial class AvcTrackScanner
         full = context.Mode == BitstreamMode.Full;
         pages = new PageReader(source, 4096, budget);
         obs = new AvcObservationStore(index.Count, budget);
-        epochs = new AvcEpochTable(budget);
+        epochs = new AvcEpochTable(budget, settings.MaxEpochs);
+        history = new AvcHistory(budget);
+        walker.SeiValues = history;
         entries = new AvcEntryState[track.Entries.Count];
         for (var i = 0; i < entries.Length; i++) entries[i] = new AvcEntryState(track.Entries[i]);
     }
@@ -248,10 +262,14 @@ internal sealed partial class AvcTrackScanner
             PrepareEntries();
             windows = SamplePlan.Create(index, ctx.ByteBudget, full);
             foreach (var window in windows) planned += window.Count;
+            // What the SEI values of one sample take while that sample is parsed is transient; it is paid for once and given back with
+            // the NAL buffer. Without it no sample can be walked, so a refusal means the scan does not start.
+            if (budget.TryReserveState(AvcHistory.SeiTransientBytes)) reserved += AvcHistory.SeiTransientBytes;
+            else StopFor("state-budget");
             foreach (var window in windows)
             {
-                ScanWindow(window);
                 if (stopped) break;
+                ScanWindow(window);
             }
             RunTrackRules();
         }
@@ -399,16 +417,19 @@ internal sealed partial class AvcTrackScanner
         else walker.StartWindow(emptySets, framing.LengthSize, strictSets: false, certainStart, reportMissingSets: false, full);
         if (entry.BaseEpoch < 0)
         {
-            entry.BaseEpoch = epochs.AddRoot((ushort)entry.Info.DescriptionIndex, entry.Config?.FirstSps);
-            if (entry.BaseEpoch < 0)
+            // No generation, no samples: nothing stands in for a generation that could not be created.
+            var root = epochs.AddRoot((ushort)entry.Info.DescriptionIndex, entry.Config?.FirstSps);
+            if (root < 0)
             {
-                StopFor("state-budget");
+                StopForGeneration(root, first);
                 return;
             }
+            entry.BaseEpoch = root;
         }
         curEpoch = entry.BaseEpoch;
         pending.Clear();
         pendingSps = null;
+        history.BeginSegment();
 
         var done = first;
         for (var sample = first; sample < end; sample++)
@@ -439,6 +460,7 @@ internal sealed partial class AvcTrackScanner
         }
 
         walker.StartSample(offset, size);
+        history.BeginSample(entry.Info.DescriptionIndex, sample);
         var available = size == 0 ? 0 : Math.Min(size, source.Length - offset);
         if (available < size)
         {
@@ -447,28 +469,47 @@ internal sealed partial class AvcTrackScanner
         }
         if (size > 0) ReadNals(offset, size, available);
         var result = walker.EndSample();
+        // A sample that cannot be recorded stays "not examined": nothing it brought is kept or reported.
+        if (!KeepSample(sample, result)) return false;
         if (entry.Framing.IsHypothesised) entry.HypothesisSamples++;
         foreach (var issue in walker.Issues)
             ReportFor(entry, issue.Rule, SampleKey(sample), issue.Message, issue.Offset, issue.Severity, issue.FieldPath);
-        return RecordSample(sample, entry, result) && !stopped;
+        NoteSample(sample, entry, result);
+        settings.SampleRecorded?.Invoke(sample);
+        return !stopped;
     }
 
-    private bool RecordSample(int sample, AvcEntryState entry, AvcSampleResult result)
+    /// <summary>
+    /// Records the sample: the parameter-set generation it needs, the state for every run and identifier it would start, then the
+    /// observation, then the runs. When one of them cannot be had the scan stops and the sample is not recorded at all.
+    /// </summary>
+    private bool KeepSample(int sample, AvcSampleResult result)
     {
-        var events = walker.ParamEvents;
-        foreach (var item in events)
+        foreach (var item in walker.ParamEvents)
             if (!item.AfterPicture) AddPending(item);
-        if (!Materialize()) return false;
+        if (!Materialize(sample)) return false;
 
-        if (!obs.Record(sample, result, (ushort)curEpoch))
+        if (!history.Reserve(curEpoch, result))
         {
             StopFor("state-budget");
             return false;
         }
+        if (!obs.Record(sample, result, (ushort)curEpoch))
+        {
+            history.Abandon();
+            StopFor("state-budget");
+            return false;
+        }
+        history.Commit(result, walker.SeiCut, walker.SeiMalformed, walker.SeiOverLimit);
         var epoch = epochs[curEpoch];
         if (epoch.FirstSample < 0) epoch.FirstSample = sample;
+        return true;
+    }
 
-        foreach (var item in events)
+    /// <summary>What follows from a sample that was recorded: parameter sets for the next one, the entry size check, totals and the profile check.</summary>
+    private void NoteSample(int sample, AvcEntryState entry, AvcSampleResult result)
+    {
+        foreach (var item in walker.ParamEvents)
         {
             if (item.AfterPicture) AddPending(item);
             if (item.Sps is { } sps && !entry.SizeChecked && (entry.Config is null || !HasUsableSps(entry.Config))) CheckEntrySize(entry, sps);
@@ -478,7 +519,6 @@ internal sealed partial class AvcTrackScanner
         if (walker.SampleFeatures != AvcFeature.None) totals.AddFeatures(walker.SampleFeatures, sample);
         if (walker.SampleSei.MessageCount > 0) totals.AddSei(walker.SampleSei);
         CheckProfile(sample, entry, result);
-        return true;
     }
 
     private static bool HasUsableSps(AvcDecoderConfig config)
@@ -501,20 +541,35 @@ internal sealed partial class AvcTrackScanner
         }
     }
 
-    private bool Materialize()
+    /// <summary>Moves to the generation that the parameter sets waiting for this sample make. False: it could not be created and the scan stops.</summary>
+    private bool Materialize(int sample)
     {
         if (pending.Count == 0) return true;
         var next = epochs.Derive(curEpoch, pending, pendingSps);
         pending.Clear();
         pendingSps = null;
-        if (epochs.StateRefused)
+        if (next < 0)
         {
-            StopFor("state-budget");
+            // The generation in force before this sample is not the one in force for it, so it must not be recorded with that number.
+            StopForGeneration(next, sample);
             return false;
         }
-        totals.EpochsTruncated = epochs.Overflowed;
         curEpoch = next;
         return true;
+    }
+
+    /// <summary>Stops the scan at a sample whose parameter-set generation could not be created: the table is full, or the state budget refused it.</summary>
+    private void StopForGeneration(int refusal, int sample)
+    {
+        if (refusal == AvcEpochTable.Full)
+        {
+            if (stopReason is null) limitSample = sample;
+            StopFor("parameter-set-limit");
+        }
+        else
+        {
+            StopFor("state-budget");
+        }
     }
 
     // Reading the NAL units of one sample
@@ -635,38 +690,46 @@ internal sealed partial class AvcTrackScanner
     {
         var count = index.Count;
         var examined = obs.Examined;
+        var cut = beyondEnd + partlyBeyondEnd;
+        var guessed = false;
+        var hypothesised = new List<int>();
+        foreach (var entry in entries)
+        {
+            if (entry.Framing.IsHypothesised || entry.Framing.IsUnknown) guessed = true;
+            if (entry.Framing.IsHypothesised) hypothesised.Add(entry.Info.DescriptionIndex);
+        }
+        var complete = !failed && examined >= count && cut == 0 && unsupported == 0 && stopReason is null && !guessed;
+
         IReadOnlyList<AnalysisFact> facts = [];
-        BitstreamColorInfo? color = null;
+        BitstreamColorEvidence? color = null;
         var fingerprint = AvcFingerprint.Empty;
         try
         {
             fingerprint = AvcFingerprint.Compute(Catalog, entries, totals);
-            facts = AvcFactBuilder.Build(entries, Catalog, totals, obs, examined, fingerprint);
-            // Null when a sample entry was parsed under a hypothesised NAL length size: colour read from such samples is not evidence.
-            color = BuildColor();
+            // Facts built from samples say so when samples are left that the scan did not examine.
+            facts = AvcFactBuilder.Build(entries, Catalog, totals, obs, examined, fingerprint, history, sampled: examined < count || stopReason is not null);
+            color = BuildColor(complete, hypothesised);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             failed = true;
         }
+        // The evidence says "complete" exactly when the coverage entry of the scan does.
+        if (failed && color is { ScanComplete: true }) color = color with { ScanComplete = false };
         var detail = CoverageText(windows, examined, count);
-        var analysis = new AvcTrackAnalysis(track, entries, epochs, obs, totals, facts, color, fingerprint);
+        var analysis = new AvcTrackAnalysis(track, entries, epochs, obs, totals, facts, color, fingerprint, history, settings.MaxChain);
 
-        CoverageEntry coverage;
-        var cut = beyondEnd + partlyBeyondEnd;
-        var guessed = false;
-        foreach (var entry in entries)
-            if (entry.Framing.IsHypothesised || entry.Framing.IsUnknown) guessed = true;
+        var coverage = new List<CoverageEntry>(4);
         if (failed)
         {
-            coverage = new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Failed, "internal-error")
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Failed, "internal-error")
             {
                 Detail = "the H.264 analysis of this track stopped on an internal error; its results are incomplete. " + detail
-            };
+            });
         }
-        else if (examined >= count && cut == 0 && unsupported == 0 && stopReason is null && !guessed)
+        else if (complete)
         {
-            coverage = CoverageEntry.Complete(Stage, track.Ordinal, Scope);
+            coverage.Add(CoverageEntry.Complete(Stage, track.Ordinal, Scope));
         }
         else
         {
@@ -677,20 +740,67 @@ internal sealed partial class AvcTrackScanner
                     : anyHypothesis ? "nal-length-size-hypothesised"
                     : unsupported > 0 ? "unsupported-entry"
                     : "sampled");
-            coverage = new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Partial, reason) { Detail = detail };
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, Scope, CoverageState.Partial, reason) { Detail = detail });
         }
         if (totals.Mmco5Samples > 0)
         {
-            return new TrackAnalysisOutcome(analysis,
-            [
-                coverage,
-                new CoverageEntry(Stage, track.Ordinal, "avc-picture-order", CoverageState.Partial, "mmco5-boundary")
-                {
-                    Detail = $"{totals.Mmco5Samples:N0} MMCO 5 reset picture(s) were excluded from POC/CTS order comparisons; their slice headers and reset POC were still inspected."
-                }
-            ]);
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, "avc-picture-order", CoverageState.Partial, "mmco5-boundary")
+            {
+                Detail = $"{totals.Mmco5Samples:N0} MMCO 5 reset picture(s) were excluded from POC/CTS order comparisons; their slice headers and reset POC were still inspected."
+            });
         }
-        return new TrackAnalysisOutcome(analysis, [coverage]);
+        AddLimitCoverage(coverage);
+        return new TrackAnalysisOutcome(analysis, coverage);
+    }
+
+    /// <summary>
+    /// One entry for every limit that was reached and every part of the samples that was not read: what the history does not list, what
+    /// the parameter sets left undecoded or unread, and SEI data that was not read to its end. Each is added only when it happened.
+    /// </summary>
+    private void AddLimitCoverage(List<CoverageEntry> coverage)
+    {
+        const string History = "avc-history";
+        const string ParameterSets = "avc-parameter-sets";
+        const string Sei = "avc-sei";
+
+        if (history.Stopped() is { } stopped)
+        {
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, History, CoverageState.Partial, "history-limit")
+            {
+                Detail = $"More than {AvcHistory.MaxRuns} changes of {stopped.Names} were found in the samples scanned; changes after sample {Fmt.Dec(stopped.StopSample + 1L)} are not listed."
+            });
+        }
+        if (catalog is { Truncated: true })
+        {
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, ParameterSets, CoverageState.Partial, "sps-limit")
+            {
+                Detail = $"More than {AvcCatalog.MaxItems} different SPS were found in the samples scanned. The stream facts, the level check and the frame-rate check cover the first {AvcCatalog.MaxItems} only."
+            });
+        }
+        if (history.UnresolvedSamples > 0)
+        {
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, ParameterSets, CoverageState.Partial, "parameter-sets-unresolved")
+            {
+                Detail = $"{Fmt.Dec(history.UnresolvedSamples)} scanned sample(s) use parameter sets that are neither in the sample entry nor in the samples read before them; their slices were not decoded."
+            });
+        }
+        if (history.CutVuiSps > 0)
+        {
+            var number = history.CutVuiSpsOverflow ? $"more than {Fmt.Dec(history.CutVuiSps)}" : Fmt.Dec(history.CutVuiSps);
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, ParameterSets, CoverageState.Partial, "vui-cut")
+            {
+                Detail = $"The VUI of {number} SPS ends before its last field. The fields after the cut were not read, and the checks that use them were not made."
+            });
+        }
+        if (history.SeiUnparsedSamples > 0)
+        {
+            coverage.Add(new CoverageEntry(Stage, track.Ordinal, Sei, CoverageState.Partial, "sei-unparsed")
+            {
+                Detail = $"{Fmt.Dec(history.SeiUnparsedSamples)} sample(s) carry SEI data that was not read completely ({Fmt.Dec(history.SeiCutSamples)} cut by the read window, "
+                    + $"{Fmt.Dec(history.SeiMalformedSamples)} malformed, {Fmt.Dec(history.SeiOverLimitSamples)} with more than {AvcSeiParser.MaxMessages} messages); "
+                    + "colour, HDR and encoder messages in them may be missing."
+            });
+        }
     }
 
     private string CoverageText(IReadOnlyList<SampleWindow> windows, int examined, int count)
@@ -717,6 +827,8 @@ internal sealed partial class AvcTrackScanner
         if (unsupported > 0) text += $"; {unsupported:N0} sample(s) belong to a sample entry that is not H.264, or to no declared sample entry";
         if (stopReason is "time-budget" or "read-budget") text += "; the analysis budget ran out";
         else if (stopReason == "state-budget") text += "; the memory budget for observations ran out";
+        else if (stopReason == "parameter-set-limit")
+            text += $"; the scan stopped at sample {limitSample + 1L:N0} because more than {epochs.Limit:N0} parameter-set configurations were found in this track";
         return text;
     }
 

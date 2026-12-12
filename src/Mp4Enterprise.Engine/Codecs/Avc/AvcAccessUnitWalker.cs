@@ -122,7 +122,10 @@ internal sealed class AvcSampleResult
     public byte Refs { get; set; }
     public byte PicFlags { get; set; }
     public int PictureCount { get; set; }
+    /// <summary>The SPS in force for the first picture of the sample; null when no slice of the sample could be decoded.</summary>
     public AvcSps? Sps { get; set; }
+    /// <summary>At least one slice names a PPS, or a PPS that names an SPS, that is not known: its header was not decoded.</summary>
+    public bool Unresolved { get; set; }
     public bool Examined => (Flags & ObservationFlags.Examined) != 0;
 
     public void Reset()
@@ -138,6 +141,7 @@ internal sealed class AvcSampleResult
         PicFlags = 0;
         PictureCount = 0;
         Sps = null;
+        Unresolved = false;
     }
 }
 
@@ -258,12 +262,25 @@ internal sealed class AvcAccessUnitWalker
     private byte firstFlags;
     private AvcSps? firstSps;
     private bool sampleMmco5;
+    private bool sampleUnresolved;
+    private bool seiMalformedReported;
 
     public IReadOnlyList<AvcIssue> Issues => issues;
     public IReadOnlyList<AvcParamEvent> ParamEvents => paramEvents;
     public AvcParameterSets Sets => sets;
-    /// <summary>The SEI messages of the sample, merged.</summary>
+    /// <summary>
+    /// What the SEI messages of the sample say about the sample itself: payload types, recovery point, picture structure. Colour, HDR and
+    /// producer values are not merged here; each one goes to <see cref="SeiValues"/> as it is parsed.
+    /// </summary>
     public AvcSeiInfo SampleSei => sampleSei;
+    /// <summary>Gets the colour, HDR and producer values of every SEI message, in bitstream order; null: nobody collects them.</summary>
+    public IAvcSeiValues? SeiValues { get; set; }
+    /// <summary>An SEI NAL unit of the sample was not available in full (read window, parse limit or end of the file), so messages in it may be missing.</summary>
+    public bool SeiCut { get; private set; }
+    /// <summary>An SEI NAL unit that was available in full holds a message longer than the unit or shorter than its syntax.</summary>
+    public bool SeiMalformed { get; private set; }
+    /// <summary>An SEI NAL unit of the sample holds more messages than the parser reads.</summary>
+    public bool SeiOverLimit { get; private set; }
     public AvcFeature SampleFeatures { get; private set; }
     public AvcSampleResult Result => result;
     public int LengthSize => lengthSize;
@@ -331,6 +348,11 @@ internal sealed class AvcAccessUnitWalker
         firstFlags = 0;
         firstSps = null;
         sampleMmco5 = false;
+        sampleUnresolved = false;
+        seiMalformedReported = false;
+        SeiCut = false;
+        SeiMalformed = false;
+        SeiOverLimit = false;
         result.Reset();
     }
 
@@ -468,7 +490,7 @@ internal sealed class AvcAccessUnitWalker
                 break;
             case AvcNal.Sei:
                 NoteRefIdc(type, refIdc, nalOffset);
-                OnSei(nal);
+                OnSei(nal, complete, nalOffset);
                 break;
             case AvcNal.Sps:
                 if (complete) OnSps(nal, nalOffset);
@@ -526,18 +548,23 @@ internal sealed class AvcAccessUnitWalker
         return null;
     }
 
-    private void OnSei(ReadOnlySpan<byte> nal)
+    private void OnSei(ReadOnlySpan<byte> nal, bool complete, long nalOffset)
     {
-        if (nal.Length < 2) return;
+        if (nal.Length < 2)
+        {
+            // Only the header byte is here. When the unit declares more, its messages were not seen.
+            if (!complete) SeiCut = true;
+            return;
+        }
+        var whole = complete && nal.Length - 1 <= MaxSeiBytes;
         var payload = nal[1..Math.Min(nal.Length, 1 + MaxSeiBytes)];
         EnsureBuffer(payload.Length);
         var length = AvcNal.Unescape(payload, rbsp, default, out _);
-        AvcSeiParser.Parse(sei, rbsp.AsSpan(0, length), SpsForSei());
+        AvcSeiParser.Parse(sei, rbsp.AsSpan(0, length), SpsForSei(), values: SeiValues);
         sampleSei.MessageCount += sei.MessageCount;
         sampleSei.TypeMask |= sei.TypeMask;
         sampleSei.HdrTypeMask |= sei.HdrTypeMask;
         sampleSei.OtherTypes |= sei.OtherTypes;
-        sampleSei.Truncated |= sei.Truncated;
         if (sei.RecoveryPoint)
         {
             sampleSei.RecoveryPoint = true;
@@ -545,13 +572,35 @@ internal sealed class AvcAccessUnitWalker
             sampleSei.ExactMatch = sei.ExactMatch;
             sampleSei.BrokenLink = sei.BrokenLink;
         }
-        if (sei.Mastering is not null) sampleSei.Mastering = sei.Mastering;
-        if (sei.ContentLight is not null) sampleSei.ContentLight = sei.ContentLight;
-        if (sei.PreferredTransfer >= 0) sampleSei.PreferredTransfer = sei.PreferredTransfer;
-        if (sei.X264Banner is not null) sampleSei.X264Banner = sei.X264Banner;
-        if (sei.OtherUserDataUuid is not null) sampleSei.OtherUserDataUuid ??= sei.OtherUserDataUuid;
         sampleSei.Atsc1Captions |= sei.Atsc1Captions;
         if (sei.PicStruct >= 0) sampleSei.PicStruct = sei.PicStruct;
+        NoteSeiStop(whole, nalOffset);
+    }
+
+    /// <summary>
+    /// Says why SEI data of the sample was not read to its end. A unit that was not here in full was cut by a window of the tool or by the
+    /// end of the file, whatever the parser stopped at: only a unit that was read whole can be called malformed.
+    /// </summary>
+    private void NoteSeiStop(bool whole, long nalOffset)
+    {
+        if (!whole) SeiCut = true;
+        switch (sei.Stop)
+        {
+            case AvcSeiStop.MessageLimit:
+                SeiOverLimit = true;
+                break;
+            case AvcSeiStop.SizeBeyondData or AvcSeiStop.PayloadShort when whole:
+                SeiMalformed = true;
+                if (seiMalformedReported) break;
+                seiMalformedReported = true;
+                var message = sei.StopType < 0
+                    ? "the type or size field of an SEI message runs past the end of its NAL unit"
+                    : sei.Stop == AvcSeiStop.SizeBeyondData
+                        ? $"an SEI message of payload type {sei.StopType} declares {sei.StopSize} byte(s), more than are left in its NAL unit"
+                        : $"an SEI message of payload type {sei.StopType} has a payload of {sei.StopSize} byte(s), shorter than the fields its type requires";
+                Add(AvcRules.SeiMalformed, message + "; the messages after it in this NAL unit were not read", nalOffset, "nal.sei");
+                break;
+        }
     }
 
     private bool InbandIdSeen(bool isSps, uint id)
@@ -708,6 +757,7 @@ internal sealed class AvcAccessUnitWalker
     private void HandleSliceFailure(AvcSliceStatus status, long nalOffset, bool windowCovers, int available)
     {
         sampleIncomplete = true;
+        if (status is AvcSliceStatus.MissingPps or AvcSliceStatus.MissingSps) sampleUnresolved = true;
         if (status == AvcSliceStatus.Incomplete)
         {
             if (windowCovers && certain)
@@ -1024,6 +1074,7 @@ internal sealed class AvcAccessUnitWalker
         r.SliceCount = Math.Min(vclCount, 255);
         r.PictureCount = picsInSample;
         r.Sps = firstSps;
+        r.Unresolved = sampleUnresolved;
         r.FrameNum = firstFrameNum;
         r.Poc = firstPoc;
         var recovery = sampleSei.RecoveryPoint ? AvcPicFlags.Recovery : (byte)0;

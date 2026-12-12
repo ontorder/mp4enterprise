@@ -28,7 +28,7 @@ public sealed class OpenMediaPipelineTests
         public int EpochCount => 0;
         public void DescribeEpoch(int epoch, FieldRecorder recorder) { }
         public IReadOnlyList<AnalysisFact> Facts { get; } = [new("producer", "producer", "stub encoder 1.0", "from a test")];
-        public BitstreamColorInfo? Color => null;
+        public BitstreamColorEvidence? Color => null;
     }
 
     private sealed class StubAnalyzer(Func<TrackAnalysisContext, TrackAnalysisOutcome> analyze) : ICodecAnalyzer

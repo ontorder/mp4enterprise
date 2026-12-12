@@ -306,7 +306,11 @@ public sealed class AvcTrackFramingTests
         Assert.All(run.Analysis.Facts.Where(Exempt), f => Assert.DoesNotContain("rests on a NAL length size", f.Meaning));
         Assert.Contains(run.Analysis.Facts, f => f.Group == "stream" && f.Name == "profile");
         Assert.Contains(run.Analysis.Facts, f => f.Group == "fingerprint");
-        Assert.Null(run.Analysis.Color);
+        // S10 task 02 hands the colour evidence out with the entry named as hypothesised (task 01 returned none for such a track).
+        var color = run.Analysis.Color;
+        Assert.NotNull(color);
+        Assert.Equal([1], color.HypothesisedEntries);
+        Assert.False(color.ScanComplete);
     }
 
     [Fact]

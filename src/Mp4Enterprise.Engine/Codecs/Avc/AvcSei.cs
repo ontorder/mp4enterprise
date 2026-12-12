@@ -3,7 +3,36 @@ using Mp4Enterprise.Engine.Fields;
 
 namespace Mp4Enterprise.Engine.Codecs.Avc;
 
-/// <summary>What one SEI NAL unit says, collected leniently: malformed SEI never produces a finding, it only stops the parse.</summary>
+/// <summary>Why the SEI parser stopped before the end of the data it was given. The parser judges nothing; whoever knows whether the NAL unit was complete does.</summary>
+internal enum AvcSeiStop
+{
+    /// <summary>Every message was read.</summary>
+    None,
+    /// <summary>More messages than the parser lists (a limit of the tool, not a defect of the file).</summary>
+    MessageLimit,
+    /// <summary>A message declares more bytes than the data holds, or its type or size field runs past the data.</summary>
+    SizeBeyondData,
+    /// <summary>A payload is shorter than the fields its type requires.</summary>
+    PayloadShort
+}
+
+/// <summary>
+/// Receives the colour, HDR and producer values of SEI messages one by one, in bitstream order, as they are parsed. Nothing is
+/// buffered for them in <see cref="AvcSeiInfo"/>, so a sample with thousands of messages costs no more than one.
+/// </summary>
+internal interface IAvcSeiValues
+{
+    void Mastering(MasteringDisplay value);
+    void ContentLight(ContentLightLevel value);
+    void PreferredTransfer(int value);
+    /// <param name="text">The x264 settings text, at most <see cref="AvcSeiParser.MaxText"/> characters.</param>
+    /// <param name="cut">The message holds more text than that; <paramref name="text"/> is its beginning.</param>
+    void EncoderText(string text, bool cut);
+    /// <summary>The UUID of a user_data_unregistered message that is not x264's.</summary>
+    void ForeignUserData(string uuid);
+}
+
+/// <summary>What one SEI NAL unit says, collected leniently: malformed SEI never produces a finding here, it only stops the parse and leaves the cause in <see cref="Stop"/>.</summary>
 internal sealed class AvcSeiInfo
 {
     public int MessageCount { get; set; }
@@ -12,7 +41,11 @@ internal sealed class AvcSeiInfo
     /// <summary>Bit 0 is set for payload type 137 (mastering display), bit 1 for 144 (content light level), bit 2 for 147 (alternative transfer).</summary>
     public byte HdrTypeMask { get; set; }
     public bool OtherTypes { get; set; }
-    public bool Truncated { get; set; }
+    /// <summary>Why the parse ended early; <see cref="AvcSeiStop.None"/> when it did not.</summary>
+    public AvcSeiStop Stop { get; set; }
+    /// <summary>Payload type and size of the message the parse stopped at (<see cref="AvcSeiStop.SizeBeyondData"/>, <see cref="AvcSeiStop.PayloadShort"/>); -1 when its header could not be read.</summary>
+    public long StopType { get; set; } = -1;
+    public long StopSize { get; set; } = -1;
     public bool RecoveryPoint { get; set; }
     public uint RecoveryFrameCnt { get; set; }
     public bool ExactMatch { get; set; }
@@ -20,8 +53,10 @@ internal sealed class AvcSeiInfo
     public MasteringDisplay? Mastering { get; set; }
     public ContentLightLevel? ContentLight { get; set; }
     public int PreferredTransfer { get; set; } = -1;
-    /// <summary>The text of the x264 user_data_unregistered message ("x264 - core 165 r3222 ... - options: ..."), when present.</summary>
+    /// <summary>The text of the first x264 user_data_unregistered message ("x264 - core 165 r3222 ... - options: ..."), when present.</summary>
     public string? X264Banner { get; set; }
+    /// <summary>The message of <see cref="X264Banner"/> holds more than <see cref="AvcSeiParser.MaxText"/> characters; the text is its beginning.</summary>
+    public bool X264BannerCut { get; set; }
     /// <summary>An ATSC A/53 "GA94" caption payload (ITU-T T.35) was seen.</summary>
     public bool Atsc1Captions { get; set; }
     public int PicStruct { get; set; } = -1;
@@ -36,7 +71,9 @@ internal sealed class AvcSeiInfo
         TypeMask = 0;
         HdrTypeMask = 0;
         OtherTypes = false;
-        Truncated = false;
+        Stop = AvcSeiStop.None;
+        StopType = -1;
+        StopSize = -1;
         RecoveryPoint = false;
         RecoveryFrameCnt = 0;
         ExactMatch = false;
@@ -45,6 +82,7 @@ internal sealed class AvcSeiInfo
         ContentLight = null;
         PreferredTransfer = -1;
         X264Banner = null;
+        X264BannerCut = false;
         Atsc1Captions = false;
         PicStruct = -1;
         OtherUserDataUuid = null;
@@ -61,12 +99,17 @@ internal static class AvcSeiParser
     public const int ContentLightLevelInfo = 144;
     public const int AlternativeTransfer = 147;
 
-    private const int MaxMessages = 64;
-    private const int MaxText = 4096;
+    /// <summary>Messages read from one NAL unit; the rest is not looked at (<see cref="AvcSeiStop.MessageLimit"/>).</summary>
+    public const int MaxMessages = 64;
+    /// <summary>Characters kept of one user data text; a longer text is cut and reported as cut.</summary>
+    public const int MaxText = 4096;
 
-    /// <summary>Parses the RBSP of an SEI NAL unit (the bytes after the NAL header). <paramref name="sps"/> is only needed to read the picture timing message.</summary>
+    /// <summary>
+    /// Parses the RBSP of an SEI NAL unit (the bytes after the NAL header). <paramref name="sps"/> is only needed to read the picture
+    /// timing message. <paramref name="values"/> gets every colour, HDR and producer value in bitstream order.
+    /// </summary>
     public static void Parse(AvcSeiInfo info, ReadOnlySpan<byte> rbsp, AvcSps? sps = null, FieldRecorder? recorder = null,
-        long baseOffset = -1, ReadOnlySpan<int> removals = default)
+        long baseOffset = -1, ReadOnlySpan<int> removals = default, IAvcSeiValues? values = null)
     {
         info.Reset();
         var bits = new AvcBits(rbsp, recorder, baseOffset, removals);
@@ -74,7 +117,7 @@ internal static class AvcSeiParser
         {
             if (info.MessageCount == MaxMessages)
             {
-                info.Truncated = true;
+                info.Stop = AvcSeiStop.MessageLimit;
                 bits.Note($"further SEI messages are not shown (the first {MaxMessages} are listed)");
                 return;
             }
@@ -88,7 +131,12 @@ internal static class AvcSeiParser
             if (bits.Recording) bits.RecordSince(sizeStart, "payload_size", "payload_size", Fmt.Dec(size));
             if (bits.Failed || size > bits.BitsRemaining / 8)
             {
-                info.Truncated = true;
+                info.Stop = AvcSeiStop.SizeBeyondData;
+                if (!bits.Failed)
+                {
+                    info.StopType = type;
+                    info.StopSize = size;
+                }
                 return;
             }
 
@@ -98,9 +146,11 @@ internal static class AvcSeiParser
 
             var payloadStart = bits.BitPosition;
             var payloadEnd = payloadStart + size * 8;
-            if (!ParsePayload(info, ref bits, (int)Math.Min(type, int.MaxValue), (int)size, sps) || bits.Failed || bits.BitPosition > payloadEnd)
+            if (!ParsePayload(info, ref bits, (int)Math.Min(type, int.MaxValue), (int)size, sps, values) || bits.Failed || bits.BitPosition > payloadEnd)
             {
-                info.Truncated = true;
+                info.Stop = AvcSeiStop.PayloadShort;
+                info.StopType = type;
+                info.StopSize = size;
                 return;
             }
             bits.Skip(payloadEnd - bits.BitPosition);
@@ -128,16 +178,16 @@ internal static class AvcSeiParser
     }
 
     /// <returns>False when the payload is shorter than its own syntax needs.</returns>
-    private static bool ParsePayload(AvcSeiInfo info, ref AvcBits bits, int type, int size, AvcSps? sps)
+    private static bool ParsePayload(AvcSeiInfo info, ref AvcBits bits, int type, int size, AvcSps? sps, IAvcSeiValues? values)
     {
         switch (type)
         {
             case PicTiming:
-                return ParsePicTiming(info, ref bits, sps);
+                return ParsePicTiming(info, ref bits, size, sps);
             case ItuT35:
                 return ParseT35(info, ref bits, size);
             case UserDataUnregistered:
-                return ParseUnregistered(info, ref bits, size);
+                return ParseUnregistered(info, ref bits, size, values);
             case RecoveryPoint:
                 info.RecoveryFrameCnt = bits.Ue("recovery_frame_cnt", "recovery_frame_cnt");
                 info.ExactMatch = bits.Flag("exact_match_flag", "exact_match_flag");
@@ -145,33 +195,53 @@ internal static class AvcSeiParser
                 bits.U(2, "changing_slice_group_idc", "changing_slice_group_idc");
                 info.RecoveryPoint = !bits.Failed;
                 return !bits.Failed;
-            case MasteringDisplayColourVolume when size >= 24:
-                return ParseMastering(info, ref bits);
-            case ContentLightLevelInfo when size >= 4:
+            case MasteringDisplayColourVolume:
+                // Ten values in 24 bytes. A shorter payload does not hold them: nothing is read from it and the caller hears why.
+                if (size < 24) return false;
+                return ParseMastering(info, ref bits, values);
+            case ContentLightLevelInfo:
+                if (size < 4) return false;
                 var maxCll = (ushort)bits.U(16, "max_content_light_level", "max_content_light_level");
                 var maxFall = (ushort)bits.U(16, "max_pic_average_light_level", "max_pic_average_light_level");
                 if (bits.Failed) return false;
                 info.ContentLight = new ContentLightLevel(maxCll, maxFall);
+                values?.ContentLight(info.ContentLight.Value);
                 return true;
-            case AlternativeTransfer when size >= 1:
-                info.PreferredTransfer = (int)bits.U(8, "preferred_transfer_characteristics", "preferred_transfer_characteristics", AvcNames.TransferCharacteristics);
-                return !bits.Failed;
+            case AlternativeTransfer:
+                if (size < 1) return false;
+                var preferred = (int)bits.U(8, "preferred_transfer_characteristics", "preferred_transfer_characteristics", AvcNames.TransferCharacteristics);
+                if (bits.Failed) return false;
+                info.PreferredTransfer = preferred;
+                values?.PreferredTransfer(preferred);
+                return true;
             default:
                 return true;
         }
     }
 
-    private static bool ParsePicTiming(AvcSeiInfo info, ref AvcBits bits, AvcSps? sps)
+    /// <summary>
+    /// The syntax of this message depends on the SPS: the HRD lengths and pic_struct_present_flag of its VUI. It is read only when that
+    /// part of the VUI was read, and only when the fields fit the payload: the SPS at hand is the one of the picture before or the first
+    /// one known, which need not be the one in force for this access unit, so a payload that does not fit says nothing about the file.
+    /// A message that is not read is skipped; nothing is derived from it.
+    /// </summary>
+    private static bool ParsePicTiming(AvcSeiInfo info, ref AvcBits bits, int size, AvcSps? sps)
     {
         var vui = sps?.Vui;
-        if (vui is null) return true;
+        if (vui is null || !vui.Has(AvcVuiPart.PicStruct)) return true;
         var hrd = vui.NalHrd ?? vui.VclHrd;
+        long needed = (hrd is null ? 0 : hrd.CpbRemovalDelayLength + hrd.DpbOutputDelayLength) + (vui.PicStructPresent ? 4 : 0);
+        if (needed > size * 8L) return true;
         if (hrd is not null)
         {
             bits.U(hrd.CpbRemovalDelayLength, "cpb_removal_delay", "cpb_removal_delay");
             bits.U(hrd.DpbOutputDelayLength, "dpb_output_delay", "dpb_output_delay");
         }
-        if (vui.PicStructPresent) info.PicStruct = (int)bits.U(4, "pic_struct", "pic_struct", AvcNames.PicStruct);
+        if (vui.PicStructPresent)
+        {
+            var value = (int)bits.U(4, "pic_struct", "pic_struct", AvcNames.PicStruct);
+            if (!bits.Failed) info.PicStruct = value;
+        }
         return !bits.Failed;
     }
 
@@ -192,9 +262,10 @@ internal static class AvcSeiParser
         return !bits.Failed;
     }
 
-    private static bool ParseUnregistered(AvcSeiInfo info, ref AvcBits bits, int size)
+    private static bool ParseUnregistered(AvcSeiInfo info, ref AvcBits bits, int size, IAvcSeiValues? values)
     {
-        if (size < 16) return true;
+        // The UUID alone is 16 bytes.
+        if (size < 16) return false;
         var start = bits.BitPosition;
         var a = bits.Bits(32);
         var b = bits.Bits(32);
@@ -202,17 +273,35 @@ internal static class AvcSeiParser
         var d = bits.Bits(32);
         if (bits.Failed) return false;
         var isX264 = a == 0xDC45E9BD && b == 0xE6D948B7 && c == 0x962CD820 && d == 0xD923EEEF;
-        if (!isX264) info.OtherUserDataUuid ??= $"{a:x8}-{b >> 16:x4}-{b & 0xFFFF:x4}-{c >> 16:x4}-{c & 0xFFFF:x4}{d:x8}";
-        if (bits.Recording)
+        if (!isX264 && (values is not null || info.OtherUserDataUuid is null || bits.Recording))
+        {
+            var uuid = $"{a:x8}-{b >> 16:x4}-{b & 0xFFFF:x4}-{c >> 16:x4}-{c & 0xFFFF:x4}{d:x8}";
+            info.OtherUserDataUuid ??= uuid;
+            values?.ForeignUserData(uuid);
+            if (bits.Recording) bits.RecordSince(start, "uuid_iso_iec_11578", "uuid_iso_iec_11578", uuid);
+        }
+        else if (bits.Recording)
+        {
             bits.RecordSince(start, "uuid_iso_iec_11578", "uuid_iso_iec_11578", $"{a:x8}-{b >> 16:x4}-{b & 0xFFFF:x4}-{c >> 16:x4}-{c & 0xFFFF:x4}{d:x8}", isX264 ? "x264 encoder settings" : null);
+        }
         var rest = Math.Min(size - 16, MaxText);
         if (rest <= 0) return true;
         var text = bits.Text(rest, "user_data_payload_byte", "user_data_payload_byte");
-        if (isX264 && info.X264Banner is null && text.Length > 0) info.X264Banner = text.TrimEnd('\0');
-        return !bits.Failed;
+        if (bits.Failed) return false;
+        if (!isX264 || text.Length == 0) return true;
+        // The text is cut at MaxText characters; a longer one is kept cut and says so wherever it is shown.
+        var cut = size - 16 > MaxText;
+        var banner = text.TrimEnd('\0');
+        if (info.X264Banner is null)
+        {
+            info.X264Banner = banner;
+            info.X264BannerCut = cut;
+        }
+        values?.EncoderText(banner, cut);
+        return true;
     }
 
-    private static bool ParseMastering(AvcSeiInfo info, ref AvcBits bits)
+    private static bool ParseMastering(AvcSeiInfo info, ref AvcBits bits, IAvcSeiValues? values)
     {
         var x = new int[3];
         var y = new int[3];
@@ -227,6 +316,7 @@ internal static class AvcSeiParser
         var min = bits.U(32, "min_display_mastering_luminance", "min_display_mastering_luminance");
         if (bits.Failed) return false;
         info.Mastering = new MasteringDisplay(x, y, whiteX, whiteY, max, min);
+        values?.Mastering(info.Mastering);
         return true;
     }
 }

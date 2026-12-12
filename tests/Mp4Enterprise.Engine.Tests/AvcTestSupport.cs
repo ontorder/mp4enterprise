@@ -47,6 +47,9 @@ internal sealed class AvcBitWriter
         return this;
     }
 
+    /// <summary>Bits written so far; a multiple of 8 when <see cref="ToArray"/> adds no padding bits.</summary>
+    public int BitCount => bytes.Count * 8 + partialBits;
+
     public byte[] ToArray()
     {
         var copy = new List<byte>(bytes);
@@ -458,6 +461,34 @@ internal static class AvcTest
 
     public static byte[] Nal(int refIdc, int type, byte[] rbsp) => [(byte)((refIdc << 5) | type), .. Escape(rbsp)];
 
+    /// <summary>
+    /// An SPS NAL unit that ends inside its VUI: <paramref name="vuiStart"/> writes the VUI from aspect_ratio_info_present_flag on, and
+    /// the NAL unit ends with the last bit it writes, without trailing bits. The cut has to fall on a byte boundary, or padding bits would
+    /// be read as fields, so the profile and the cropping of <paramref name="spec"/> are varied until it does. Nothing else of it changes:
+    /// slices and picture parameter sets built for <paramref name="spec"/> fit the result.
+    /// </summary>
+    public static byte[] CutSps(AvcSpsSpec spec, Action<AvcBitWriter> vuiStart)
+    {
+        int[] profiles = [spec.Profile, spec.Profile == 77 ? 100 : 77];
+        foreach (var profile in profiles)
+        {
+            for (var pad = -1; pad < 64; pad++)
+            {
+                (int, int, int, int)? crop = pad < 0 ? null : (pad % 8, pad / 8, 0, 0);
+                var rbsp = (spec with { Profile = profile, Crop = crop, Vui = null }).Rbsp();
+                // The last one bit is the stop bit of the trailing bits; the bit before it is vui_parameters_present_flag (0).
+                var stop = rbsp.Length * 8 - 1;
+                while ((rbsp[stop >> 3] >> (7 - (stop & 7)) & 1) == 0) stop--;
+                var w = new AvcBitWriter();
+                for (var i = 0; i < stop - 1; i++) w.U(1, rbsp[i >> 3] >> (7 - (i & 7)) & 1);
+                w.Flag(true);
+                vuiStart(w);
+                if (w.BitCount % 8 == 0) return Nal(3, 7, w.ToArray());
+            }
+        }
+        throw new InvalidOperationException("no variant of the SPS ends on a byte boundary");
+    }
+
     /// <summary>A NAL unit made of a header byte and raw bytes that are not escaped.</summary>
     public static byte[] RawNal(int refIdc, int type, params byte[] payload) => [(byte)((refIdc << 5) | type), .. payload];
 
@@ -661,22 +692,34 @@ internal sealed class AvcTestTrack
     }
 
     public AvcRun Run(BitstreamMode mode = BitstreamMode.Full, AnalysisBudget? budget = null, long byteBudget = long.MaxValue, byte[]? overrideBytes = null,
-        int examplesPerRule = 50)
+        int examplesPerRule = 50, AvcScanSettings? settings = null)
     {
         var track = Build();
         using var source = new MemoryMediaSource(overrideBytes ?? Bytes());
-        return AvcRunner.Run(track, source, mode, budget, byteBudget, examplesPerRule);
+        return AvcRunner.Run(track, source, mode, budget, byteBudget, examplesPerRule, settings);
+    }
+
+    /// <summary>
+    /// The state the scan holds once sample <paramref name="sample"/> (zero-based) is recorded, measured with an unlimited budget. A budget of
+    /// exactly that many bytes lets the same scan get that far and refuses the next thing it wants to keep.
+    /// </summary>
+    public long StateAfter(int sample, BitstreamMode mode = BitstreamMode.Full)
+    {
+        var budget = AnalysisBudget.Unlimited();
+        long state = -1;
+        Run(mode, budget, settings: new AvcScanSettings { SampleRecorded = recorded => { if (recorded == sample) state = budget.StateBytes; } });
+        return state >= 0 ? state : throw new InvalidOperationException($"sample {sample} was not recorded");
     }
 }
 
 internal static class AvcRunner
 {
     public static AvcRun Run(TrackInfo track, IMediaSource source, BitstreamMode mode = BitstreamMode.Full, AnalysisBudget? budget = null, long byteBudget = long.MaxValue,
-        int examplesPerRule = 50)
+        int examplesPerRule = 50, AvcScanSettings? settings = null)
     {
         var sink = new FindingSink(examplesPerRule: examplesPerRule);
         var context = new TrackAnalysisContext(track, source, sink, budget ?? AnalysisBudget.Unlimited(), mode, byteBudget);
-        var outcome = new AvcAnalyzer().Analyze(context);
+        var outcome = new AvcAnalyzer(settings).Analyze(context);
         return new AvcRun(outcome, sink.Freeze(), track);
     }
 }

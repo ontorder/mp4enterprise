@@ -13,6 +13,9 @@ internal sealed record AvcFingerprint(string Summary, string Hash)
 {
     public static readonly AvcFingerprint Empty = new("not available", "0000000000000000");
 
+    /// <summary>What an item says when the VUI ends before the part it describes.</summary>
+    public const string NotReadable = "not readable";
+
     public static AvcFingerprint Compute(AvcCatalog catalog, IReadOnlyList<AvcEntryState> entries, AvcTrackTotals totals)
     {
         var text = new StringBuilder(256);
@@ -36,13 +39,16 @@ internal sealed record AvcFingerprint(string Summary, string Hash)
             Add("log2 poc_lsb", Fmt.Dec(sps.PocType == 0 ? sps.Log2MaxPocLsb : 0));
             Add("scan", sps.FrameMbsOnly ? "progressive" : sps.MbAdaptiveFrameField ? "mbaff" : "field");
 
+            // A part of the VUI that was not read (the VUI ends before it) is neither present nor absent: the item says "not readable".
             var vui = sps.Vui;
+            bool Read(AvcVuiPart part) => vui is null || vui.Has(part);
             Add("vui", Flag(vui is not null));
-            Add("vui timing", Flag(vui is { TimingInfoPresent: true }));
-            Add("vui colour", Flag(vui is { VideoSignalTypePresent: true }));
-            Add("vui hrd", vui is null || !vui.HrdPresent ? "none" : vui.NalHrd is not null && vui.VclHrd is not null ? "nal+vcl" : vui.NalHrd is not null ? "nal" : "vcl");
-            Add("vui restriction", Flag(vui is { BitstreamRestriction: true }));
-            Add("vui pic_struct", Flag(vui is { PicStructPresent: true }));
+            Add("vui timing", Read(AvcVuiPart.Timing) ? Flag(vui is { TimingInfoPresent: true }) : NotReadable);
+            Add("vui colour", Read(AvcVuiPart.SignalType) ? Flag(vui is { VideoSignalTypePresent: true }) : NotReadable);
+            Add("vui hrd", !Read(AvcVuiPart.Hrd) ? NotReadable
+                : vui is null || !vui.HrdPresent ? "none" : vui.NalHrd is not null && vui.VclHrd is not null ? "nal+vcl" : vui.NalHrd is not null ? "nal" : "vcl");
+            Add("vui restriction", Read(AvcVuiPart.Restriction) ? Flag(vui is { BitstreamRestriction: true }) : NotReadable);
+            Add("vui pic_struct", Read(AvcVuiPart.PicStruct) ? Flag(vui is { PicStructPresent: true }) : NotReadable);
         }
         else
         {

@@ -30,7 +30,7 @@ internal sealed class FakeAnalysis(int count, Func<int, SampleKind> kind, Func<i
     public int EpochCount => 0;
     public void DescribeEpoch(int epoch, FieldRecorder recorder) { }
     public IReadOnlyList<AnalysisFact> Facts { get; } = [];
-    public BitstreamColorInfo? Color => null;
+    public BitstreamColorEvidence? Color => null;
 }
 
 internal sealed class FakeAnalyzer(Func<int, SampleKind> video, Func<int, bool>? examined = null) : ICodecAnalyzer

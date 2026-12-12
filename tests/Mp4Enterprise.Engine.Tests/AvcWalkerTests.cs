@@ -300,9 +300,10 @@ public sealed class AvcWalkerTests
     [Fact]
     public void UnescapedZeroRunsAndTrailingZeroBytesAreFoundOnlyByTheDeepChecks()
     {
-        var unescaped = AvcTest.RawNal(0, 6, 0x05, 0x00, 0x00, 0x01, 0x80);
-        var escaped = AvcTest.Nal(0, 6, [0x05, 0x00, 0x00, 0x01, 0x80]);
-        var trailing = AvcTest.RawNal(0, 6, 0x05, 0x01, 0x80, 0x00);
+        // Filler payload messages (type 3): any size is well-formed, so the bytes are judged and not the SEI syntax.
+        var unescaped = AvcTest.RawNal(0, 6, 0x03, 0x00, 0x00, 0x01, 0x80);
+        var escaped = AvcTest.Nal(0, 6, [0x03, 0x00, 0x00, 0x01, 0x80]);
+        var trailing = AvcTest.RawNal(0, 6, 0x03, 0x01, 0x80, 0x00);
 
         var deep = Fresh();
         deep.Scan(Nal(Idr()), escaped);

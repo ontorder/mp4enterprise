@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Mp4Enterprise.Engine.Fields;
 using Mp4Enterprise.Engine.IO;
@@ -10,7 +11,10 @@ namespace Mp4Enterprise.Engine.Codecs.Avc;
 /// </summary>
 internal sealed class AvcTrackAnalysis : ITrackAnalysis
 {
-    private const int MaxChain = 4096;
+    /// <summary>Parameter-set changes replayed to rebuild the sets of a sample or a generation; older changes are not applied, and the page says so.</summary>
+    public const int DefaultMaxChain = 4096;
+    /// <summary>Stretches of samples named in the opening note of a generation.</summary>
+    private const int MaxListedRuns = 8;
     private const int SliceWindow = 4096;
     private const int ParameterSetWindow = 16_384;
     private const int SeiWindow = 65_536;
@@ -20,14 +24,21 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
     private readonly AvcEpochTable epochs;
     private readonly AvcObservationStore obs;
     private readonly bool anyHypothesis;
+    private readonly int maxChain;
+    private readonly List<AvcHistoryRun<int>> epochRuns;
+    private readonly bool epochRunsTruncated;
 
     public AvcTrackAnalysis(TrackInfo track, IReadOnlyList<AvcEntryState> entries, AvcEpochTable epochs, AvcObservationStore obs,
-        AvcTrackTotals totals, IReadOnlyList<AnalysisFact> facts, BitstreamColorInfo? color, AvcFingerprint fingerprint)
+        AvcTrackTotals totals, IReadOnlyList<AnalysisFact> facts, BitstreamColorEvidence? color, AvcFingerprint fingerprint, AvcHistory history,
+        int maxChain = DefaultMaxChain)
     {
         this.track = track;
         this.entries = entries;
         this.epochs = epochs;
         this.obs = obs;
+        this.maxChain = Math.Max(maxChain, 1);
+        epochRuns = history.Epochs.Runs();
+        epochRunsTruncated = history.Epochs.Truncated;
         Totals = totals;
         Facts = facts;
         Color = color;
@@ -51,7 +62,7 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
     public int SamplesAnalyzed => obs.Examined;
     public int EpochCount => epochs.Count;
     public IReadOnlyList<AnalysisFact> Facts { get; }
-    public BitstreamColorInfo? Color { get; }
+    public BitstreamColorEvidence? Color { get; }
     public AvcFingerprint Fingerprint { get; }
     public AvcTrackTotals Totals { get; }
 
@@ -131,9 +142,7 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
 
         var generation = epochs[epoch];
         var entry = EntryOf(generation.Entry);
-        recorder.Note(generation.FirstSample >= 0
-            ? $"parameter set generation {Fmt.Dec(epoch + 1L)} of {Fmt.Dec(epochs.Count)}, first used by sample {Fmt.Dec(generation.FirstSample + 1L)}"
-            : $"parameter set generation {Fmt.Dec(epoch + 1L)} of {Fmt.Dec(epochs.Count)}, not used by any sample that was scanned");
+        recorder.Note($"parameter set generation {Fmt.Dec(epoch + 1L)} of {Fmt.Dec(epochs.Count)}, {UsedBy(epoch, generation)}");
         if (entry is not null && entry.Framing.IsHypothesised)
             recorder.Note($"The samples of this entry were parsed with an undeclared NAL length size of {Fmt.Dec(entry.Framing.LengthSize)} bytes.");
 
@@ -154,10 +163,34 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
         DescribeInbandSets(epoch, entry, recorder);
     }
 
+    /// <summary>The stretches of samples the generation is in force for, as far as the scan recorded them: the first few, then how many more.</summary>
+    private string UsedBy(int epoch, AvcEpoch generation)
+    {
+        var parts = new List<string>(MaxListedRuns);
+        var more = 0;
+        foreach (var run in epochRuns)
+        {
+            if (run.Value != epoch) continue;
+            if (parts.Count == MaxListedRuns) more++;
+            else parts.Add("used by " + run.Span.Text);
+        }
+        if (parts.Count == 0)
+        {
+            return generation.FirstSample >= 0
+                ? $"first used by sample {Fmt.Dec(generation.FirstSample + 1L)}"
+                : "not used by any sample that was scanned";
+        }
+        var text = string.Join(", ", parts);
+        if (more > 0) text += $" and {Fmt.Dec(more)} more";
+        // A list that stopped at its limit says nothing about what came after: the stretches named here need not be all.
+        if (epochRunsTruncated) text += "; the list of parameter-set changes stopped at its limit, so later stretches are not named";
+        return text;
+    }
+
     private void DescribeInbandSets(int epoch, AvcEntryState? entry, FieldRecorder recorder)
     {
         var chain = epochs.Chain(epoch);
-        var from = Math.Max(0, chain.Count - MaxChain);
+        var from = Math.Max(0, chain.Count - maxChain);
         var context = entry?.Config?.Sets.Clone() ?? new AvcParameterSets();
         var inband = new AvcParameterSets();
         var any = false;
@@ -187,8 +220,11 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
             recorder.Note("no parameter sets arrived inside the samples");
             return;
         }
-        if (from > 0) recorder.Note($"only the {Fmt.Dec(MaxChain)} most recent parameter set changes are replayed");
-        recorder.Note("parameter sets that arrived inside the samples and are in force in this generation (the latest of each id)");
+        if (from > 0) recorder.Note($"only the {Fmt.Dec(maxChain)} most recent parameter set changes are replayed");
+        // With older changes left out, a set that last changed before them is missing here: the list is not called "in force".
+        recorder.Note(from > 0
+            ? $"parameter sets that arrived inside the samples in the {maxChain.ToString("N0", CultureInfo.InvariantCulture)} most recent changes (older changes are not replayed, so this list may be incomplete)"
+            : "parameter sets that arrived inside the samples and are in force in this generation (the latest of each id)");
         foreach (var sps in inband.AllSps()) DescribeStoredSet(recorder, sps.Raw, sps.Offset, true, context);
         foreach (var pps in inband.AllPps()) DescribeStoredSet(recorder, pps.Raw, pps.Offset, false, context);
     }
@@ -253,13 +289,18 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
             recorder.Note($"This sample was parsed with a NAL length size of {Fmt.Dec(framing.LengthSize)} bytes that the file does not declare; what follows rests on that guess.");
 
         var head = obs.Head(sample);
+        // The generation of a sample is only known when the scan recorded it. For any other sample nothing but the sample entry is
+        // certain, and the page says so before it shows a single field.
+        if (!head.Examined)
+            recorder.Note("This sample was not examined by the scan. It is decoded here with the parameter sets of its sample entry only; "
+                + "parameter sets that arrived inside earlier samples are not applied, so slice fields may be wrong or missing.");
         var epoch = head.Examined ? head.Epoch : entry.BaseEpoch;
         var sets = entry.Config?.Sets.Clone() ?? new AvcParameterSets();
         AvcSps? seiSps = null;
         if ((uint)epoch < (uint)epochs.Count)
         {
             var chain = epochs.Chain(epoch);
-            for (var i = Math.Max(0, chain.Count - MaxChain); i < chain.Count; i++)
+            for (var i = Math.Max(0, chain.Count - maxChain); i < chain.Count; i++)
             {
                 foreach (var set in chain[i].Added)
                 {
@@ -268,7 +309,9 @@ internal sealed class AvcTrackAnalysis : ITrackAnalysis
                     else sets.Set(AvcParameterSetParser.ParsePps(set.Raw, set.Offset, sets));
                 }
             }
-            if (chain.Count > MaxChain) recorder.Note($"only the {Fmt.Dec(MaxChain)} most recent parameter set changes are replayed to read this sample");
+            if (chain.Count > maxChain)
+                recorder.Note($"only the {Fmt.Dec(maxChain)} most recent parameter set changes are replayed to read this sample"
+                    + "; a parameter set that last changed before those is shown as the sample entry has it, or is missing, and may not be the one in force");
             seiSps = epochs[epoch].Sps;
         }
         seiSps ??= FirstSps(sets);

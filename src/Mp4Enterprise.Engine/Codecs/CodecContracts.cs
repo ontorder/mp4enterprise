@@ -39,25 +39,65 @@ internal readonly record struct ObservationHead(SampleKind Kind, ObservationFlag
 /// <summary>A named observation about the stream or its producer, shown in a facts panel ("profile", "High"; "producer", "x264 core 165").</summary>
 internal sealed record AnalysisFact(string Group, string Name, string Value, string? Meaning = null);
 
-/// <summary>Colour description as the bitstream itself states it (H.264 VUI plus SEI), for cross-checking against container metadata.</summary>
-internal sealed record BitstreamColorInfo
+/// <summary>
+/// Where a value applies: <see cref="First"/> and <see cref="Last"/> are zero-based sample indexes, <see cref="Scanned"/> counts the
+/// samples of the stretch that were examined and took part. Nothing is claimed about the samples in between that were not scanned.
+/// </summary>
+internal readonly record struct SampleSpan(int First, int Last, int Scanned)
 {
-    public bool HasVideoSignalType { get; init; }
-    public bool HasColourDescription { get; init; }
-    /// <summary>Values from H.273; 2 means unspecified, which is also what a decoder assumes when the VUI omits them.</summary>
-    public int ColourPrimaries { get; init; } = 2;
-    public int TransferCharacteristics { get; init; } = 2;
-    public int MatrixCoefficients { get; init; } = 2;
-    public bool FullRange { get; init; }
-    public int BitDepthLuma { get; init; } = 8;
-    public int BitDepthChroma { get; init; } = 8;
-    public int ChromaFormatIdc { get; init; } = 1;
-    public MasteringDisplay? MasteringDisplay { get; init; }
-    public ContentLightLevel? ContentLight { get; init; }
-    /// <summary>preferred_transfer_characteristics from the alternative transfer characteristics SEI (payloadType 147).</summary>
-    public int? PreferredTransfer { get; init; }
-    /// <summary>True when different parameter-set generations disagree about the colour description.</summary>
-    public bool ChangesInStream { get; init; }
+    /// <summary>The span as facts, notes and findings word it; sample numbers are shown one-based.</summary>
+    public string Text
+    {
+        get
+        {
+            var first = Fmt.Dec(First + 1L);
+            var last = Fmt.Dec(Last + 1L);
+            if (First == Last) return "sample " + first;
+            if (Scanned == Last - First + 1) return $"samples {first}-{last}";
+            return $"{Fmt.Dec(Scanned)} scanned sample(s) between sample {first} and sample {last}";
+        }
+    }
+}
+
+/// <summary>What one SPS declares about colour. A null member is not declared by the stream; no default stands in for it.</summary>
+internal sealed record VuiColour(bool VuiPresent, bool SignalTypePresent, int? VideoFormat, bool? FullRange,
+    bool DescriptionPresent, int? Primaries, int? Transfer, int? Matrix)
+{
+    /// <summary>
+    /// The VUI ends before its colour fields were read. Every other member is then false or null, apart from <see cref="VuiPresent"/>:
+    /// the tool does not know what the stream declares. Never compared, shown as "not readable".
+    /// </summary>
+    public bool Cut { get; init; }
+}
+
+/// <summary>A stretch of scanned samples of one sample entry whose SPS declares the same colour, bit depths and chroma format.</summary>
+/// <param name="Entry">One-based sample description index.</param>
+internal sealed record ColourRun(int Entry, SampleSpan Span, VuiColour Vui,
+    int BitDepthLuma, int BitDepthChroma, int ChromaFormatIdc);
+
+/// <summary>A stretch of samples of one sample entry that carry an SEI message with the same value. The tool does not state how long a message persists.</summary>
+/// <param name="Entry">One-based sample description index.</param>
+internal sealed record SeiRun<T>(int Entry, SampleSpan Span, T Value);
+
+/// <summary>Colour and HDR declarations of the bitstream (H.264 VUI and SEI) with the samples they apply to, for cross-checking against container metadata.</summary>
+internal sealed record BitstreamColorEvidence
+{
+    public IReadOnlyList<ColourRun> Colour { get; init; } = [];
+    /// <summary>Mastering display values hold arrays: compare them element by element, never with record equality.</summary>
+    public IReadOnlyList<SeiRun<MasteringDisplay>> Mastering { get; init; } = [];
+    public IReadOnlyList<SeiRun<ContentLightLevel>> ContentLight { get; init; } = [];
+    /// <summary>preferred_transfer_characteristics of the alternative transfer characteristics SEI (payload type 147).</summary>
+    public IReadOnlyList<SeiRun<int>> PreferredTransfer { get; init; } = [];
+    /// <summary>True exactly when every sample of the track was examined: the coverage entry of the sample scan is Complete.</summary>
+    public bool ScanComplete { get; init; }
+    /// <summary>Scanned samples with a slice whose PPS, or the SPS that PPS names, is not known; they are in no colour run.</summary>
+    public int UnresolvedSamples { get; init; }
+    /// <summary>Scanned samples with SEI data that was not read completely.</summary>
+    public int SeiUnparsedSamples { get; init; }
+    /// <summary>True when any of the four lists above stopped at its limit.</summary>
+    public bool RunsTruncated { get; init; }
+    /// <summary>Sample entries (description indexes) whose samples were parsed with a NAL length size the file does not declare.</summary>
+    public IReadOnlyList<int> HypothesisedEntries { get; init; } = [];
 }
 
 /// <summary>A track as the codec analyzers see it: its resolved sample table and sample entries.</summary>
@@ -102,7 +142,7 @@ internal interface ITrackAnalysis
     /// <summary>Records the parameter sets / configuration of one epoch.</summary>
     void DescribeEpoch(int epoch, FieldRecorder recorder);
     IReadOnlyList<AnalysisFact> Facts { get; }
-    BitstreamColorInfo? Color { get; }
+    BitstreamColorEvidence? Color { get; }
 }
 
 /// <summary>Replaceable per-codec analysis, selected by sample-entry type. A codec nobody handles is reported as skipped, never as clean.</summary>

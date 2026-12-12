@@ -229,6 +229,11 @@ internal static class AvcRules
         "A NAL unit must not end with a 00 byte. Trailing zeros come from padding or from a muxer that kept Annex B stuffing. Decoders ignore them.",
         "Harmless in most players; remove the padding for strict conformance.");
 
+    public static readonly RuleInfo SeiMalformed = new("avc.sei-malformed", Severity.Warning, FindingBasis.Spec,
+        "SEI message is cut or shorter than its syntax",
+        "An SEI message says it is longer than the NAL unit that holds it, or its payload is shorter than the fields its type requires. Decoders skip such messages, so colour, HDR or caption data in them is lost.",
+        "Look at the tool that wrote or edited the SEI; re-encoding or re-muxing from the source is the only repair.");
+
     // Must stay the last member: static initialisers run in textual order.
     public static IReadOnlyList<RuleInfo> All { get; } =
     [
@@ -239,6 +244,6 @@ internal static class AvcRules
         FirstSampleNotRandomAccess, SyncSampleIsInter, RandomAccessNotMarked,
         FrameNumGap, PocOrderVsCts, PocOrderVsCtsIsolated, PocDuplicate, PocIdrNonzero,
         ResolutionChange, ParamSetChangeInband, ParamSetInbandDiffers, ReorderExceedsVui, VuiFpsMismatch,
-        ProfileConstraint, LevelTooLow, EmulationPreventionIllegal, NalTrailingZeroBytes
+        ProfileConstraint, LevelTooLow, EmulationPreventionIllegal, NalTrailingZeroBytes, SeiMalformed
     ];
 }

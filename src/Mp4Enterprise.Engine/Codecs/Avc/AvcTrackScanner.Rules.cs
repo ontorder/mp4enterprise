@@ -209,7 +209,8 @@ internal sealed partial class AvcTrackScanner
         if (depth > totals.MaxReorderDepth) totals.MaxReorderDepth = depth;
         if (depth == 0) return;
         var sps = epochs[head.Epoch].Sps;
-        if (sps?.Vui is not { BitstreamRestriction: true } vui || depth <= vui.MaxNumReorderFrames) return;
+        // A VUI that ends before its bitstream restriction declares no limit that could be read: there is nothing to compare with.
+        if (sps?.Vui is not { BitstreamRestriction: true } vui || !vui.Has(AvcVuiPart.Restriction) || depth <= vui.MaxNumReorderFrames) return;
         var key = SampleKey(sample);
         if (HitFor(segmentEntry, AvcRules.ReorderExceedsVui, key))
         {
@@ -367,6 +368,9 @@ internal sealed partial class AvcTrackScanner
         ReportOrder();
         CheckVuiFrameRate();
         CheckLevels();
+        // The two checks above walk every SPS the track holds, also one no scanned sample uses. Where the VUI of one ends early they
+        // left its timing or its buffering unchecked, and a check that was not made is said: coverage counts these SPS too.
+        foreach (var item in Catalog.Items) history.NoteCutVui(item.Sps);
     }
 
     /// <summary>The frame rate of a track whose sample durations are all (95 %) the same, with the share of samples that agree.</summary>
@@ -414,7 +418,8 @@ internal sealed partial class AvcTrackScanner
     {
         foreach (var item in Catalog.Items)
         {
-            if (item.Sps.Vui is not { TimingInfoPresent: true } vui || vui.FramesPerSecond <= 0) continue;
+            // Timing that was not read (the VUI ends before it) is not timing the stream declares: the SPS is skipped.
+            if (item.Sps.Vui is not { TimingInfoPresent: true } vui || !vui.Has(AvcVuiPart.Timing) || vui.FramesPerSecond <= 0) continue;
             if (ContainerRate() is not { } rate) return;
             var ratio = vui.FramesPerSecond / rate.Fps;
             if (Near(ratio, 1) || Near(ratio, 2) || Near(ratio, 0.5)) return;
@@ -440,7 +445,7 @@ internal sealed partial class AvcTrackScanner
                 problems.Add($"a frame has {macroblocks:N0} macroblocks, level {limits.Name} allows {limits.MaxFrameSizeInMacroblocks:N0}");
             if (sps.MaxNumRefFrames > dpbFrames)
                 problems.Add($"max_num_ref_frames is {sps.MaxNumRefFrames}, but the decoded picture buffer of level {limits.Name} holds {dpbFrames} frames of this size");
-            if (sps.Vui is { BitstreamRestriction: true } vui && vui.MaxDecFrameBuffering > dpbFrames)
+            if (sps.Vui is { BitstreamRestriction: true } vui && vui.Has(AvcVuiPart.Restriction) && vui.MaxDecFrameBuffering > dpbFrames)
                 problems.Add($"max_dec_frame_buffering is {vui.MaxDecFrameBuffering}, but the decoded picture buffer of level {limits.Name} holds {dpbFrames} frames of this size");
             if (ContainerRate() is { } rate && macroblocks * rate.Fps > limits.MaxMacroblocksPerSecond * 1.02)
                 problems.Add($"{macroblocks:N0} macroblocks at {rate.Fps:0.###} frames per second is {macroblocks * rate.Fps:N0} macroblocks per second, level {limits.Name} allows {limits.MaxMacroblocksPerSecond:N0}");
@@ -498,55 +503,15 @@ internal sealed partial class AvcTrackScanner
 
     // Colour
 
-    private BitstreamColorInfo? BuildColor()
+    /// <summary>
+    /// The colour and HDR declarations of the samples scanned, with where they apply. Null when the scan has nothing at all to say about
+    /// colour: no run, no sample left undecoded or with unread SEI data, and no entry parsed under a hypothesis.
+    /// </summary>
+    private BitstreamColorEvidence? BuildColor(bool scanComplete, IReadOnlyList<int> hypothesised)
     {
-        // The catalog and the SEI totals mix every sample entry of the track. Once one of them was parsed under a hypothesised NAL
-        // length size, what they hold is not evidence about the file's colour: hand nothing to the colour stage rather than a guess.
-        if (anyHypothesis) return null;
-        var items = Catalog.Items;
-        if (items.Count == 0) return null;
-
-        AvcSps? chosen = null;
-        foreach (var item in items)
-        {
-            if (item.Sps.Vui is null) continue;
-            chosen = item.Sps;
-            break;
-        }
-        chosen ??= items[0].Sps;
-        var vui = chosen.Vui;
-
-        var changes = false;
-        foreach (var item in items)
-            if (!SameColour(chosen, item.Sps)) changes = true;
-
-        return new BitstreamColorInfo
-        {
-            HasVideoSignalType = vui is { VideoSignalTypePresent: true },
-            HasColourDescription = vui is { VideoSignalTypePresent: true, ColourDescriptionPresent: true },
-            ColourPrimaries = vui?.ColourPrimaries ?? 2,
-            TransferCharacteristics = vui?.TransferCharacteristics ?? 2,
-            MatrixCoefficients = vui?.MatrixCoefficients ?? 2,
-            FullRange = vui is { VideoSignalTypePresent: true, FullRange: true },
-            BitDepthLuma = chosen.BitDepthLuma,
-            BitDepthChroma = chosen.BitDepthChroma,
-            ChromaFormatIdc = (int)chosen.ChromaFormatIdc,
-            MasteringDisplay = totals.Mastering,
-            ContentLight = totals.ContentLight,
-            PreferredTransfer = totals.PreferredTransfer >= 0 ? totals.PreferredTransfer : null,
-            ChangesInStream = changes
-        };
-    }
-
-    private static bool SameColour(AvcSps a, AvcSps b)
-    {
-        var x = a.Vui;
-        var y = b.Vui;
-        return a.BitDepthLuma == b.BitDepthLuma && a.BitDepthChroma == b.BitDepthChroma && a.ChromaFormatIdc == b.ChromaFormatIdc
-            && (x?.VideoSignalTypePresent ?? false) == (y?.VideoSignalTypePresent ?? false)
-            && (x?.ColourPrimaries ?? 2) == (y?.ColourPrimaries ?? 2)
-            && (x?.TransferCharacteristics ?? 2) == (y?.TransferCharacteristics ?? 2)
-            && (x?.MatrixCoefficients ?? 2) == (y?.MatrixCoefficients ?? 2)
-            && (x?.FullRange ?? false) == (y?.FullRange ?? false);
+        var evidence = history.ToEvidence(scanComplete, hypothesised);
+        var empty = evidence.Colour.Count == 0 && evidence.Mastering.Count == 0 && evidence.ContentLight.Count == 0 && evidence.PreferredTransfer.Count == 0
+            && evidence.UnresolvedSamples == 0 && evidence.SeiUnparsedSamples == 0 && hypothesised.Count == 0;
+        return empty ? null : evidence;
     }
 }
