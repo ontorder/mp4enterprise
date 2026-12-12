@@ -65,8 +65,7 @@ internal sealed class AvcEpochTable(AnalysisBudget budget, int maxEpochs = AvcEp
         if (derived.TryGetValue((parent, hash), out var found) && Same(epochs[found].Added, sets)) return found;
 
         if (epochs.Count >= limit) return Full;
-        long cost = 256;
-        foreach (var set in sets) cost += set.Raw.Length * 2L + 64;
+        var cost = Cost(sets);
         if (!budget.TryReserveState(cost)) return Refused;
 
         var epoch = new AvcEpoch { Parent = parent, Entry = epochs[parent].Entry, Sps = newSps ?? epochs[parent].Sps };
@@ -74,6 +73,30 @@ internal sealed class AvcEpochTable(AnalysisBudget budget, int maxEpochs = AvcEp
         epochs.Add(epoch);
         derived[(parent, hash)] = epochs.Count - 1;
         return epochs.Count - 1;
+    }
+
+    /// <summary>
+    /// Takes back the generation <see cref="Derive"/> created last, when the sample it was created for could not be recorded: no sample
+    /// uses it, so its parameter sets must not stay behind as if the scan had seen them in force. Its state is given back.
+    /// </summary>
+    /// <returns>False when <paramref name="generation"/> is not the last derived generation; nothing is removed then.</returns>
+    public bool Withdraw(int generation)
+    {
+        if (generation != epochs.Count - 1 || generation < 0) return false;
+        var epoch = epochs[generation];
+        if (epoch.Parent < 0 || epoch.FirstSample >= 0) return false;
+        var key = (epoch.Parent, Hash(epoch.Added));
+        if (derived.TryGetValue(key, out var found) && found == generation) derived.Remove(key);
+        epochs.RemoveAt(generation);
+        budget.ReleaseState(Cost(epoch.Added));
+        return true;
+    }
+
+    private static long Cost(IReadOnlyList<AvcStoredSet> sets)
+    {
+        long cost = 256;
+        foreach (var set in sets) cost += set.Raw.Length * 2L + 64;
+        return cost;
     }
 
     /// <summary>The epochs from the root of the chain down to <paramref name="epoch"/>.</summary>

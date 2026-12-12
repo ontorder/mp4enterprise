@@ -42,10 +42,15 @@ internal sealed class AvcUserDataId(string uuid, int firstSample)
 /// One list of runs: where each value applies, over the samples that were scanned and took part.
 /// <para>
 /// A scan visits windows of the track in an order of its own (start, end, then the middle), so the samples do not arrive in decode
-/// order. The list therefore keeps pieces: a piece covers samples of one stretch that was scanned in one go and never reaches across
-/// samples that may still be scanned. A run is what pieces that are neighbours in decode order and hold the same value of the same
+/// order. The list therefore keeps pieces: a piece covers samples that were scanned in one go and never reaches across samples that
+/// may still be scanned. A run is what pieces that are neighbours in decode order and hold the same value in the same stretch of one
 /// sample entry add up to; <see cref="Runs"/> merges them. The number of runs is known at every moment, so the limit is a limit on
 /// runs however many windows the scan has.
+/// </para>
+/// <para>
+/// A stretch is a maximal sequence of samples the sample table gives to one sample entry, named by its first sample. A change of
+/// sample entry always ends a run, also when the samples of the other entry leave nothing in the list (they are not H.264, or were
+/// not scanned): two pieces of the same entry only join when no such change lies between them.
 /// </para>
 /// <para>
 /// The values of a sample are staged while the sample is walked and only kept by <see cref="Commit"/>, after the caller has reserved
@@ -54,9 +59,11 @@ internal sealed class AvcUserDataId(string uuid, int firstSample)
 /// </summary>
 internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, long>? valueCost = null)
 {
-    private sealed class Piece(int entry, T value, int sample, int segment)
+    private sealed class Piece(int entry, int stretch, T value, int sample, int segment)
     {
         public int Entry { get; } = entry;
+        /// <summary>First sample of the stretch of the sample entry the piece lies in.</summary>
+        public int Stretch { get; } = stretch;
         public T Value { get; } = value;
         public int First { get; } = sample;
         public int Last { get; set; } = sample;
@@ -86,10 +93,11 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
     /// <summary>State bytes to reserve before <see cref="Commit"/> keeps what the sample staged.</summary>
     public long StagedCost => stagedCost;
 
-    private bool Equal(int entryA, T a, int entryB, T b) => entryA == entryB && same(a, b);
+    private bool Equal(int stretchA, T a, int stretchB, T b) => stretchA == stretchB && same(a, b);
 
     /// <summary>Stages a value of the sample being walked. Values arrive in bitstream order; a value equal to the one before it in the same sample changes nothing.</summary>
-    public void Offer(int entry, int sample, int segment, T value)
+    /// <param name="stretch">First sample of the stretch of the sample entry that holds <paramref name="sample"/>.</param>
+    public void Offer(int stretch, int sample, int segment, T value)
     {
         if (Truncated || stagedOverflow) return;
         if (staged.Count > 0)
@@ -100,7 +108,7 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
         {
             if (same(current!.Value, value)) return;
         }
-        else if (current is not null && current.Segment == segment && current.Entry == entry && same(current.Value, value))
+        else if (current is not null && current.Segment == segment && current.Stretch == stretch && same(current.Value, value))
         {
             stagedExtends = true;
             return;
@@ -121,8 +129,8 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
         {
             // The staged value before this one differs from it, so a run starts here whatever follows.
             var before = staged[^1];
-            var joinsAfter = after is not null && Equal(entry, value, after.Entry, after.Value);
-            var beforeJoinedAfter = after is not null && Equal(entry, before, after.Entry, after.Value);
+            var joinsAfter = after is not null && Equal(stretch, value, after.Stretch, after.Value);
+            var beforeJoinedAfter = after is not null && Equal(stretch, before, after.Stretch, after.Value);
             delta = 1 + (after is null || joinsAfter ? 0 : 1) - (after is null || beforeJoinedAfter ? 0 : 1);
             if (joinsAfter)
             {
@@ -133,12 +141,12 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
         else
         {
             var before = stagedExtends ? current : Before(sample);
-            var joinsBefore = before is not null && Equal(entry, value, before.Entry, before.Value);
-            var joinsAfter = after is not null && Equal(entry, value, after.Entry, after.Value);
+            var joinsBefore = before is not null && Equal(stretch, value, before.Stretch, before.Value);
+            var joinsAfter = after is not null && Equal(stretch, value, after.Stretch, after.Value);
             if (before is null && after is null) delta = 1;
             else if (before is null) delta = joinsAfter ? 0 : 1;
             else if (after is null) delta = joinsBefore ? 0 : 1;
-            else delta = (joinsBefore ? 0 : 1) + (joinsAfter ? 0 : 1) - (Equal(before.Entry, before.Value, after.Entry, after.Value) ? 0 : 1);
+            else delta = (joinsBefore ? 0 : 1) + (joinsAfter ? 0 : 1) - (Equal(before.Stretch, before.Value, after.Stretch, after.Value) ? 0 : 1);
             if (joinsBefore)
             {
                 kept = before!.Value;
@@ -163,7 +171,8 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
     }
 
     /// <summary>Keeps what the sample staged. The caller has reserved <see cref="StagedCost"/> and recorded the sample.</summary>
-    public void Commit(int entry, int sample, int segment)
+    /// <param name="entry">One-based description index of the sample entry of <paramref name="stretch"/>.</param>
+    public void Commit(int entry, int stretch, int sample, int segment)
     {
         if (stagedExtends)
         {
@@ -175,7 +184,7 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
             var at = UpperBound(sample);
             foreach (var value in staged)
             {
-                current = new Piece(entry, value, sample, segment);
+                current = new Piece(entry, stretch, value, sample, segment);
                 pieces.Insert(at++, current);
             }
             runs += stagedRuns;
@@ -200,7 +209,7 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
         stagedPlaced = false;
     }
 
-    /// <summary>The runs in decode order: neighbouring pieces with the same value of the same sample entry are one run.</summary>
+    /// <summary>The runs in decode order: neighbouring pieces with the same value in the same stretch of a sample entry are one run.</summary>
     public List<AvcHistoryRun<T>> Runs()
     {
         var list = new List<AvcHistoryRun<T>>(runs);
@@ -209,7 +218,7 @@ internal sealed class AvcRunList<T>(string name, Func<T, T, bool> same, Func<T, 
         var scanned = 0;
         foreach (var piece in pieces)
         {
-            if (head is not null && Equal(head.Entry, head.Value, piece.Entry, piece.Value))
+            if (head is not null && Equal(head.Stretch, head.Value, piece.Stretch, piece.Value))
             {
                 last = Math.Max(last, piece.Last);
                 scanned += piece.Scanned;
@@ -283,6 +292,7 @@ internal sealed class AvcHistory(AnalysisBudget budget) : IAvcSeiValues
     private int stagedSeen;
     private bool stagedUuidOverflow;
     private int entry;
+    private int stretch;
     private int sample = -1;
     private int segment;
     private bool walking;
@@ -326,8 +336,16 @@ internal sealed class AvcHistory(AnalysisBudget budget) : IAvcSeiValues
         a.WhiteX == b.WhiteX && a.WhiteY == b.WhiteY && a.MaxLuminance == b.MaxLuminance && a.MinLuminance == b.MinLuminance
         && a.PrimariesX.AsSpan().SequenceEqual(b.PrimariesX) && a.PrimariesY.AsSpan().SequenceEqual(b.PrimariesY);
 
-    /// <summary>A stretch of samples that is scanned in one go begins: runs are not continued across what lies between two stretches.</summary>
-    public void BeginSegment() => segment++;
+    /// <summary>
+    /// Samples of one sample entry that are scanned in one go begin. A piece is not continued across what lies between two such
+    /// segments; whether two pieces are one run is decided by the stretch they lie in.
+    /// </summary>
+    /// <param name="stretchStart">First sample of the stretch of the sample entry these samples belong to (it may lie before the segment).</param>
+    public void BeginSegment(int stretchStart)
+    {
+        segment++;
+        stretch = stretchStart;
+    }
 
     /// <summary>The walk of a sample begins; the SEI values that arrive from now on are staged for it.</summary>
     /// <param name="descriptionIndex">One-based sample description index of the sample.</param>
@@ -343,22 +361,22 @@ internal sealed class AvcHistory(AnalysisBudget budget) : IAvcSeiValues
 
     void IAvcSeiValues.Mastering(MasteringDisplay value)
     {
-        if (walking) Mastering.Offer(entry, sample, segment, value);
+        if (walking) Mastering.Offer(stretch, sample, segment, value);
     }
 
     void IAvcSeiValues.ContentLight(ContentLightLevel value)
     {
-        if (walking) ContentLight.Offer(entry, sample, segment, value);
+        if (walking) ContentLight.Offer(stretch, sample, segment, value);
     }
 
     void IAvcSeiValues.PreferredTransfer(int value)
     {
-        if (walking) PreferredTransfer.Offer(entry, sample, segment, value);
+        if (walking) PreferredTransfer.Offer(stretch, sample, segment, value);
     }
 
     void IAvcSeiValues.EncoderText(string text, bool cut)
     {
-        if (walking) EncoderTexts.Offer(entry, sample, segment, new AvcEncoderText(text, cut));
+        if (walking) EncoderTexts.Offer(stretch, sample, segment, new AvcEncoderText(text, cut));
     }
 
     void IAvcSeiValues.ForeignUserData(string uuid)
@@ -394,9 +412,9 @@ internal sealed class AvcHistory(AnalysisBudget budget) : IAvcSeiValues
                 keySps = sps;
                 key = AvcColourKey.Of(sps);
             }
-            Colour.Offer(entry, sample, segment, key);
+            Colour.Offer(stretch, sample, segment, key);
         }
-        Epochs.Offer(entry, sample, segment, epoch);
+        Epochs.Offer(stretch, sample, segment, epoch);
 
         var cost = Colour.StagedCost + Epochs.StagedCost + Mastering.StagedCost + ContentLight.StagedCost + PreferredTransfer.StagedCost
             + EncoderTexts.StagedCost + (long)stagedUuids.Count * UuidStateBytes;
@@ -419,12 +437,12 @@ internal sealed class AvcHistory(AnalysisBudget budget) : IAvcSeiValues
     /// <summary>The sample is recorded: its values join the lists.</summary>
     public void Commit(AvcSampleResult result, bool seiCut, bool seiMalformed, bool seiOverLimit)
     {
-        Colour.Commit(entry, sample, segment);
-        Epochs.Commit(entry, sample, segment);
-        Mastering.Commit(entry, sample, segment);
-        ContentLight.Commit(entry, sample, segment);
-        PreferredTransfer.Commit(entry, sample, segment);
-        EncoderTexts.Commit(entry, sample, segment);
+        Colour.Commit(entry, stretch, sample, segment);
+        Epochs.Commit(entry, stretch, sample, segment);
+        Mastering.Commit(entry, stretch, sample, segment);
+        ContentLight.Commit(entry, stretch, sample, segment);
+        PreferredTransfer.Commit(entry, stretch, sample, segment);
+        EncoderTexts.Commit(entry, stretch, sample, segment);
 
         for (var i = 0; i < userData.Count; i++)
         {

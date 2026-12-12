@@ -571,6 +571,55 @@ public sealed class AvcHistoryTests
     }
 
     [Fact]
+    public void Case16_AnEntryChangeTheScanDidNotWalk_StillEndsTheRun()
+    {
+        // The same track with room for the first and the last window only: the samples of the second entry are never scanned.
+        var track = new AvcTestTrack()
+            .WithEntry(AvcTest.AvcC([SpsA.Nal()], [Pps.Nal()]))
+            .WithEntry(AvcTest.AvcC([SpsB.Nal()], [Pps.Nal()]));
+        for (var i = 0; i < 2048; i++) track.Add(Sample(Idr(i)), sync: true, entry: i is >= 512 and < 1536 ? 2 : 1);
+        long total = 0;
+        var index = track.Build().Index;
+        for (var i = 0; i < 2048; i++) total += index.Size(i);
+        var run = track.Run(BitstreamMode.Light, byteBudget: total * 5 / 8);
+
+        Assert.Equal(1024, run.Analysis.SamplesAnalyzed);
+        // Before: one run of entry 1 from sample 1 to sample 2048, across the samples the sample table gives to entry 2.
+        Assert.Equal([(1, 0, 511, 512), (1, 1536, 2047, 512)], Color(run).Colour.Select(c => (c.Entry, c.Span.First, c.Span.Last, c.Span.Scanned)));
+        Assert.Equal(["samples 1-512", "samples 1537-2048"], Facts(run, "history").Select(f => f.Value));
+    }
+
+    [Fact]
+    public void Case20_SamplesOfAnEntryThatIsNotH264_EndTheRunsAroundThem()
+    {
+        var track = new AvcTestTrack().WithEntry(AvcTest.AvcC([SpsA.Nal()], [Pps.Nal()])).WithEntry(null, "mp4v");
+        for (var i = 0; i < 6; i++) track.Add(i is 2 or 3 ? [1, 2, 3, 4, 5, 6, 7, 8] : Sample(Idr(i)), sync: true, entry: i is 2 or 3 ? 2 : 1);
+        var run = track.Run();
+
+        // Before: one run "4 scanned sample(s) between sample 1 and sample 6", over samples that belong to another sample entry.
+        Assert.Equal([(1, 0, 1, 2), (1, 4, 5, 2)], Color(run).Colour.Select(c => (c.Entry, c.Span.First, c.Span.Last, c.Span.Scanned)));
+        Assert.Equal(["samples 1-2", "samples 5-6"], Facts(run, "history").Select(f => f.Value));
+        Assert.Equal("unsupported-entry", run.Coverage.Reason);
+    }
+
+    [Fact]
+    public void Case07_AnEntryThatAlternatesWithASkippedOne_ReachesTheLimitInsteadOfGrowingWithoutBound()
+    {
+        // Every other sample belongs to an entry the analyzer skips. Each stretch of the H.264 entry is a run of its own.
+        var track = new AvcTestTrack().WithEntry(AvcTest.AvcC([SpsA.Nal()], [Pps.Nal()])).WithEntry(null, "mp4v");
+        for (var i = 0; i < 400; i++) track.Add(i % 2 == 1 ? [1, 2, 3, 4, 5, 6, 7, 8] : Sample(Idr(i)), sync: true, entry: i % 2 == 1 ? 2 : 1);
+        var run = track.Run();
+
+        // Before: one run, kept as one piece per sample, with nothing to stop the list from growing with the track.
+        Assert.Equal(200, run.Analysis.SamplesAnalyzed);
+        Assert.Equal(AvcHistory.MaxRuns, Color(run).Colour.Count);
+        Assert.True(Color(run).RunsTruncated);
+        Assert.Equal(new SampleSpan(126, 126, 1), Color(run).Colour[^1].Span);
+        Assert.Equal("More than 64 changes of colour, parameter sets were found in the samples scanned; changes after sample 129 are not listed.",
+            Covered(run, History, "history-limit").Detail);
+    }
+
+    [Fact]
     public void Case37_OnlyTheSamplePageOfASampleThatWasNotExamined_SaysSo()
     {
         var (track, byteBudget) = Long();
@@ -671,6 +720,47 @@ public sealed class AvcHistoryTests
         Assert.Equal(AvcEpochTable.Refused, refusing.Derive(0, [new AvcStoredSet([0x67, 1], 0)], null));
         Assert.Equal(AvcEpochTable.Refused, refusing.AddRoot(2, null));
         Assert.Equal(1, refusing.Count);
+    }
+
+    [Fact]
+    public void Case17_AGenerationCreatedForASampleThatCouldNotBeRecorded_IsWithdrawn()
+    {
+        // The budget holds what the scan has after sample 2 and exactly the generation sample 3 needs. The generation is created;
+        // the parameter-set run it starts does not fit, so the sample is not recorded.
+        const int Stop = 3;
+        var track = NewSetsEverySample();
+        var sps = new AvcSpsSpec { Level = 30 + Stop }.Nal();
+        var generation = 256 + sps.Length * 2L + 64;
+        var run = track.Run(budget: StateBudget(track.StateAfter(Stop - 1) + generation));
+
+        Assert.Equal((CoverageState.Partial, "state-budget"), (run.Coverage.State, run.Coverage.Reason));
+        Assert.Equal(Stop, run.Analysis.SamplesAnalyzed);
+        // Before: the generation stayed in the table and its SPS in the catalog, "first seen in sample 1", for a sample that was not examined.
+        Assert.Equal(Stop + 1, run.Analysis.EpochCount);
+        Assert.Equal("3", Fact(run, "stream", "different SPS").Value);
+        Assert.Equal(["sample 1", "sample 2", "sample 3"], Facts(run, "history").Select(f => f.Value));
+    }
+
+    [Fact]
+    public void Case17_TheGenerationTable_WithdrawsOnlyTheLastUnusedDerivedGeneration()
+    {
+        var budget = AnalysisBudget.Unlimited();
+        var table = new AvcEpochTable(budget);
+        var root = table.AddRoot(1, null);
+        var used = table.Derive(root, [new AvcStoredSet([0x67, 1], 0)], null);
+        table[used].FirstSample = 0;
+        var before = budget.StateBytes;
+        var unused = table.Derive(used, [new AvcStoredSet([0x67, 2], 0)], null);
+        Assert.True(budget.StateBytes > before);
+
+        Assert.False(table.Withdraw(root));
+        Assert.False(table.Withdraw(used));
+        Assert.True(table.Withdraw(unused));
+        Assert.Equal(2, table.Count);
+        Assert.Equal(before, budget.StateBytes);
+        // The same sets make a new generation again; the withdrawn one is not found as an earlier derivation.
+        Assert.Equal(2, table.Derive(used, [new AvcStoredSet([0x67, 2], 0)], null));
+        Assert.False(table.Withdraw(used));
     }
 
     [Fact]
@@ -1004,6 +1094,97 @@ public sealed class AvcHistoryTests
         Assert.DoesNotContain(snapshot.Listed, f => f.RuleId == ColorRules.MetadataConflict.Id);
     }
 
+    // A truncated SPS still ends with its stop bit and alignment zeros. Read as fields they would say "present" or 0.
+
+    [Theory]
+    [InlineData(0, (int)AvcVuiPart.None)]
+    [InlineData(1, (int)AvcVuiPart.AspectRatio)]
+    [InlineData(2, (int)AvcVuiPart.Overscan)]
+    [InlineData(3, (int)AvcVuiPart.SignalType)]
+    [InlineData(4, (int)AvcVuiPart.ChromaLocation)]
+    [InlineData(5, (int)AvcVuiPart.Timing)]
+    [InlineData(6, (int)AvcVuiPart.Timing)]
+    [InlineData(7, (int)AvcVuiPart.Hrd)]
+    [InlineData(8, (int)AvcVuiPart.PicStruct)]
+    public void Case41_AVuiThatEndsWithTheStopBit_IsReadUpToThePartBeforeIt(int flags, int readThrough)
+    {
+        // The presence flags of a VUI that declares nothing, in the order of the syntax (the HRD part has two), then the trailing bits.
+        var sps = AvcParameterSetParser.ParseSps(AvcTest.CutSps(Plain, w =>
+        {
+            for (var i = 0; i < flags; i++) w.Flag(false);
+        }), 0);
+
+        // Before: the stop bit read as the next flag and the zeros behind it as the fields after it, so a VUI cut before
+        // pic_struct_present_flag came out as complete, with the flag set.
+        Assert.True(sps.IsUsable);
+        Assert.True(sps.VuiTruncated);
+        var vui = sps.Vui!;
+        Assert.Equal((AvcVuiPart)readThrough, vui.ReadThrough);
+        Assert.False(vui.AspectRatioInfoPresent || vui.OverscanInfoPresent || vui.VideoSignalTypePresent || vui.ChromaLocInfoPresent);
+        Assert.False(vui.TimingInfoPresent || vui.HrdPresent || vui.PicStructPresent || vui.BitstreamRestriction);
+    }
+
+    [Fact]
+    public void Case41_TheCompleteVuiThatDeclaresNothing_IsReadToItsEnd()
+    {
+        var sps = AvcParameterSetParser.ParseSps(AvcTest.CutSps(Plain, w =>
+        {
+            for (var i = 0; i < 9; i++) w.Flag(false);
+        }), 0);
+
+        Assert.False(sps.VuiTruncated);
+        Assert.Equal(AvcVuiPart.Restriction, sps.Vui!.ReadThrough);
+    }
+
+    [Fact]
+    public void Case33_AVuiCutRightAfterASetPresenceFlag_DoesNotReadTheStopBitAsItsFields()
+    {
+        // video_signal_type_present_flag is 1, then the SPS ends: the stop bit and two zeros would read as video_format 4.
+        var sps = AvcParameterSetParser.ParseSps(AvcTest.CutSps(Plain, w => w.Flag(false).Flag(false).Flag(true)), 0);
+
+        Assert.True(sps.VuiTruncated);
+        Assert.Equal(AvcVuiPart.Overscan, sps.Vui!.ReadThrough);
+        Assert.Equal(new VuiColour(true, false, null, null, false, null, null, null) { Cut = true }, AvcColourKey.ColourOf(sps));
+    }
+
+    [Fact]
+    public void Case41_AnSpsThatRunsOutOfBytes_IsReadNoFurtherThanItsLastOneBit()
+    {
+        // No trailing bits at all: seven zero flags and then nothing. Zeros at the end of the bytes cannot be told from alignment,
+        // so they are not taken for fields: the data ends at the last one bit, here vui_parameters_present_flag itself.
+        var sps = AvcParameterSetParser.ParseSps(AvcTest.CutSps(Plain, w =>
+        {
+            for (var i = 0; i < 7; i++) w.Flag(false);
+        }, stopBit: false), 0);
+
+        Assert.True(sps.VuiTruncated);
+        Assert.Equal(AvcVuiPart.None, sps.Vui!.ReadThrough);
+    }
+
+    [Fact]
+    public void Case33_ThroughThePipeline_AStopBitIsNotARangeDeclaration()
+    {
+        // The VUI ends before video_signal_type_present_flag. Before: the stop bit read as that flag and the zeros behind it as
+        // "limited range", which conflicted with a colr box that says full range.
+        // The SPS is chosen so that seven alignment zeros follow the stop bit: enough to be read as a whole signal type.
+        byte[]? cut = null;
+        int[] profiles = [100, 77];
+        foreach (var profile in profiles)
+        {
+            for (var pad = 0; pad < 64 && cut is null; pad++)
+            {
+                var nal = AvcTest.CutSps(Plain with { Profile = profile, Crop = (pad % 8, pad / 8, 0, 0) }, w => w.Flag(false).Flag(false));
+                if (nal[^1] == 0x80) cut = nal;
+            }
+        }
+        Assert.NotNull(cut);
+        var entry = new Mp4AvcEntry { Sps = cut, Pps = Pps.Nal(), Colr = new Mp4Colr("nclx", 1, 1, 1, true) };
+        var snapshot = Open(entry, Sample(Idr(0)), Sample(Idr(1)), Sample(Idr(2)));
+
+        Assert.NotEqual(CoverageState.Complete, ColourCoverage(snapshot).State);
+        Assert.DoesNotContain(snapshot.Listed, f => f.RuleId == ColorRules.MetadataConflict.Id);
+    }
+
     /// <summary>IDR, then three P pictures whose picture order counts are 8, 6 and 2: two earlier pictures are shown after the last one.</summary>
     private static AvcTestTrack Reordered(byte[] spsNal)
     {
@@ -1232,10 +1413,10 @@ public sealed class AvcHistoryTests
 
     private static AvcRunList<int> List() => new("test", static (a, b) => a == b);
 
-    private static void Add(AvcRunList<int> list, int sample, int segment, int value, int entry = 1)
+    private static void Add(AvcRunList<int> list, int sample, int segment, int value, int stretch = 0)
     {
-        list.Offer(entry, sample, segment, value);
-        list.Commit(entry, sample, segment);
+        list.Offer(stretch, sample, segment, value);
+        list.Commit(1, stretch, sample, segment);
     }
 
     [Fact]
@@ -1258,6 +1439,20 @@ public sealed class AvcHistoryTests
         // One run became three: the value in between is not the one around it.
         Assert.Equal(3, split.RunCount);
         Assert.Equal([(7, 0, 0, 1), (8, 40, 41, 2), (7, 90, 90, 1)], split.Runs().Select(r => (r.Value, r.Span.First, r.Span.Last, r.Span.Scanned)));
+    }
+
+    [Fact]
+    public void RunList_TheSameValueInAnotherStretch_IsAnotherRun()
+    {
+        // Samples 0 and 90 hold the same value, but the sample table changes the sample entry in between: stretches 0 and 50.
+        var list = List();
+        Add(list, 0, 1, 7, stretch: 0);
+        Add(list, 90, 2, 7, stretch: 50);
+        Assert.Equal(2, list.RunCount);
+        // A later window inside the second stretch joins it, not the first.
+        Add(list, 60, 3, 7, stretch: 50);
+        Assert.Equal(2, list.RunCount);
+        Assert.Equal([new SampleSpan(0, 0, 1), new SampleSpan(60, 90, 2)], list.Runs().Select(r => r.Span));
     }
 
     [Fact]
@@ -1285,16 +1480,16 @@ public sealed class AvcHistoryTests
     {
         var list = List();
         Add(list, 0, 1, 7);
-        list.Offer(1, 1, 1, 8);
+        list.Offer(0, 1, 1, 8);
         Assert.Equal(AvcHistory.PieceStateBytes + AvcHistory.RunStateBytes, list.StagedCost);
         list.Discard();
         Assert.Equal(0, list.StagedCost);
         Assert.Equal(new SampleSpan(0, 0, 1), Assert.Single(list.Runs()).Span);
 
         // A value that continues the run of the stretch costs nothing.
-        list.Offer(1, 1, 1, 7);
+        list.Offer(0, 1, 1, 7);
         Assert.Equal(0, list.StagedCost);
-        list.Commit(1, 1, 1);
+        list.Commit(1, 0, 1, 1);
         Assert.Equal(new SampleSpan(0, 1, 2), Assert.Single(list.Runs()).Span);
     }
 }

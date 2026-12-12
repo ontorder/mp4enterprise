@@ -383,18 +383,53 @@ internal sealed partial class AvcTrackScanner
     private void ScanWindow(SampleWindow window)
     {
         var at = window.First;
+        var stretch = at;
         while (at < window.End && !stopped)
         {
             var description = index.DescriptionIndex(at);
             var end = at + 1;
             while (end < window.End && index.DescriptionIndex(end) == description) end++;
             var entry = description >= 1 && description <= entries.Length ? entries[description - 1] : null;
-            ScanSegment(at, end, entry, certainStart: at == 0 || at != window.First);
+            // Inside a window every stretch but the first begins where the scan sees the sample entry change.
+            stretch = at == window.First ? StretchStart(at, description) : at;
+            ScanSegment(at, end, entry, certainStart: at == 0 || at != window.First, stretch);
             at = end;
         }
+        NoteWindowEnd(window.End, stretch);
     }
 
-    private void ScanSegment(int first, int end, AvcEntryState? entry, bool certainStart)
+    /// <summary>Scanned windows by their end: where the stretch of the sample entry of each one's last sample begins.</summary>
+    private readonly List<(int End, int Stretch)> windowEnds = [];
+
+    /// <summary>
+    /// The first sample of the stretch of one sample entry that holds <paramref name="sample"/>: the sample table is followed back to
+    /// the change of sample entry before it. A window that was scanned already and ends on the way knows the answer for its last sample,
+    /// so the samples between two windows are looked at once per window that follows them.
+    /// </summary>
+    private int StretchStart(int sample, ushort description)
+    {
+        var known = -1;
+        for (var i = windowEnds.Count - 1; i >= 0; i--)
+        {
+            if (windowEnds[i].End > sample) continue;
+            known = i;
+            break;
+        }
+        var floor = known < 0 ? 0 : windowEnds[known].End;
+        var at = sample;
+        while (at > floor && index.DescriptionIndex(at - 1) == description) at--;
+        if (at > floor || known < 0 || floor == 0) return at;
+        return index.DescriptionIndex(floor - 1) == description ? windowEnds[known].Stretch : at;
+    }
+
+    private void NoteWindowEnd(int end, int stretch)
+    {
+        var at = windowEnds.Count;
+        while (at > 0 && windowEnds[at - 1].End > end) at--;
+        windowEnds.Insert(at, (end, stretch));
+    }
+
+    private void ScanSegment(int first, int end, AvcEntryState? entry, bool certainStart, int stretch)
     {
         if (entry is null || !entry.Handled)
         {
@@ -429,7 +464,7 @@ internal sealed partial class AvcTrackScanner
         curEpoch = entry.BaseEpoch;
         pending.Clear();
         pendingSps = null;
-        history.BeginSegment();
+        history.BeginSegment(stretch);
 
         var done = first;
         for (var sample = first; sample < end; sample++)
@@ -485,18 +520,22 @@ internal sealed partial class AvcTrackScanner
     /// </summary>
     private bool KeepSample(int sample, AvcSampleResult result)
     {
+        var generations = epochs.Count;
+        var before = curEpoch;
         foreach (var item in walker.ParamEvents)
             if (!item.AfterPicture) AddPending(item);
         if (!Materialize(sample)) return false;
 
         if (!history.Reserve(curEpoch, result))
         {
+            ForgetGeneration(generations, before);
             StopFor("state-budget");
             return false;
         }
         if (!obs.Record(sample, result, (ushort)curEpoch))
         {
             history.Abandon();
+            ForgetGeneration(generations, before);
             StopFor("state-budget");
             return false;
         }
@@ -504,6 +543,15 @@ internal sealed partial class AvcTrackScanner
         var epoch = epochs[curEpoch];
         if (epoch.FirstSample < 0) epoch.FirstSample = sample;
         return true;
+    }
+
+    /// <summary>
+    /// The sample is not recorded after all. A generation that was created for it goes with it: otherwise its parameter sets would stay
+    /// in the table, and from there reach the catalog, the facts and the track rules, for a sample that counts as "not examined".
+    /// </summary>
+    private void ForgetGeneration(int generationsBefore, int epochBefore)
+    {
+        if (epochs.Count > generationsBefore && epochs.Withdraw(curEpoch)) curEpoch = epochBefore;
     }
 
     /// <summary>What follows from a sample that was recorded: parameter sets for the next one, the entry size check, totals and the profile check.</summary>

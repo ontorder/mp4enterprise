@@ -1,3 +1,4 @@
+using System.Numerics;
 using Mp4Enterprise.Core;
 using Mp4Enterprise.Engine.Fields;
 
@@ -176,7 +177,7 @@ internal sealed class AvcSps
     /// </summary>
     public static AvcSps Parse(ReadOnlySpan<byte> rbsp, FieldRecorder? recorder = null, long baseOffset = -1, ReadOnlySpan<int> removals = default)
     {
-        var sps = new AvcSps();
+        var sps = new AvcSps { dataEnd = DataEnd(rbsp) };
         var bits = new AvcBits(rbsp, recorder, baseOffset, removals);
         sps.ParseCore(ref bits);
         return sps;
@@ -326,15 +327,48 @@ internal sealed class AvcSps
         return true;
     }
 
+    /// <summary>
+    /// Bit position of the rbsp_stop_one_bit, the last one bit of the RBSP: the bits before it are the data of the SPS (H.264 7.2).
+    /// The stop bit and the alignment zeros after it are not fields, although a reader that only fails at the end of the bytes can read them.
+    /// </summary>
+    private long dataEnd = long.MaxValue;
+
+    private static long DataEnd(ReadOnlySpan<byte> rbsp)
+    {
+        var last = rbsp.Length - 1;
+        while (last >= 0 && rbsp[last] == 0) last--;
+        return last < 0 ? 0 : (long)last * 8 + 7 - BitOperations.TrailingZeroCount((uint)rbsp[last]);
+    }
+
     private AvcVui ParseVui(ref AvcBits bits)
     {
         var vui = new AvcVui();
-        if (!ParseVuiCore(ref bits, vui)) VuiTruncated = true;
+        if (!ParseVuiCore(ref bits, vui))
+        {
+            VuiTruncated = true;
+            bits.Note("the VUI was not read beyond this point: the SPS ends here, or holds a value that cannot be decoded");
+        }
         return vui;
+    }
+
+    /// <summary>A part of the VUI can begin: data bits are left before the stop bit. When none is, the VUI ends here and nothing is read as a field.</summary>
+    private static bool Begins(ref AvcBits bits) => !bits.Failed && bits.MoreRbspData();
+
+    /// <summary>
+    /// Marks a part as read when every bit of it was a data bit: the reader did not fail and did not run into the stop bit or the
+    /// alignment zeros behind it. A truncated SPS ends with those, and read as fields they would say "present" or 0 for what the stream
+    /// never sent.
+    /// </summary>
+    private bool Read(ref AvcBits bits, AvcVui vui, AvcVuiPart part)
+    {
+        if (bits.Failed || bits.BitPosition > dataEnd) return false;
+        vui.ReadThrough = part;
+        return true;
     }
 
     private bool ParseVuiCore(ref AvcBits bits, AvcVui vui)
     {
+        if (!Begins(ref bits)) return false;
         vui.AspectRatioInfoPresent = bits.Flag("aspect_ratio_info_present_flag", "aspect_ratio_info_present_flag");
         if (vui.AspectRatioInfoPresent)
         {
@@ -344,16 +378,22 @@ internal sealed class AvcSps
                 vui.SarWidth = (int)bits.U(16, "sar_width", "sar_width");
                 vui.SarHeight = (int)bits.U(16, "sar_height", "sar_height");
             }
-            if (bits.Failed) return false;
+        }
+        if (!Read(ref bits, vui, AvcVuiPart.AspectRatio)) return false;
+        if (vui.AspectRatioInfoPresent)
+        {
             if (vui.AspectRatioIdc is > 16 and < 255)
                 Warn($"aspect_ratio_idc is {vui.AspectRatioIdc}, a reserved value", "vui.aspect_ratio_idc", AvcProblemKind.Vui);
             else if (vui.AspectRatioIdc == 255 && (vui.SarWidth == 0 || vui.SarHeight == 0))
                 Warn($"the sample aspect ratio {vui.SarWidth}:{vui.SarHeight} has a zero part", "vui.sar_width", AvcProblemKind.Vui);
         }
-        if (!bits.Failed) vui.ReadThrough = AvcVuiPart.AspectRatio;
+
+        if (!Begins(ref bits)) return false;
         vui.OverscanInfoPresent = bits.Flag("overscan_info_present_flag", "overscan_info_present_flag");
         if (vui.OverscanInfoPresent) vui.OverscanAppropriate = bits.Flag("overscan_appropriate_flag", "overscan_appropriate_flag");
-        if (!bits.Failed) vui.ReadThrough = AvcVuiPart.Overscan;
+        if (!Read(ref bits, vui, AvcVuiPart.Overscan)) return false;
+
+        if (!Begins(ref bits)) return false;
         vui.VideoSignalTypePresent = bits.Flag("video_signal_type_present_flag", "video_signal_type_present_flag");
         if (vui.VideoSignalTypePresent)
         {
@@ -367,27 +407,31 @@ internal sealed class AvcSps
                 vui.MatrixCoefficients = (int)bits.U(8, "matrix_coefficients", "matrix_coefficients", AvcNames.MatrixCoefficients);
             }
         }
-        if (!bits.Failed) vui.ReadThrough = AvcVuiPart.SignalType;
+        if (!Read(ref bits, vui, AvcVuiPart.SignalType)) return false;
+
+        if (!Begins(ref bits)) return false;
         vui.ChromaLocInfoPresent = bits.Flag("chroma_loc_info_present_flag", "chroma_loc_info_present_flag");
         if (vui.ChromaLocInfoPresent)
         {
             vui.ChromaSampleLocTop = bits.Ue("chroma_sample_loc_type_top_field", "chroma_sample_loc_type_top_field");
             vui.ChromaSampleLocBottom = bits.Ue("chroma_sample_loc_type_bottom_field", "chroma_sample_loc_type_bottom_field");
         }
-        if (!bits.Failed) vui.ReadThrough = AvcVuiPart.ChromaLocation;
+        if (!Read(ref bits, vui, AvcVuiPart.ChromaLocation)) return false;
+
+        if (!Begins(ref bits)) return false;
         vui.TimingInfoPresent = bits.Flag("timing_info_present_flag", "timing_info_present_flag");
         if (vui.TimingInfoPresent)
         {
             vui.NumUnitsInTick = bits.U(32, "num_units_in_tick", "num_units_in_tick");
             vui.TimeScale = bits.U(32, "time_scale", "time_scale");
             vui.FixedFrameRate = bits.Flag("fixed_frame_rate_flag", "fixed_frame_rate_flag");
-            if (bits.Failed) return false;
-            if (vui.NumUnitsInTick == 0 || vui.TimeScale == 0)
-                Warn($"timing_info has num_units_in_tick {vui.NumUnitsInTick} and time_scale {vui.TimeScale}; both must be greater than zero",
-                    "vui.num_units_in_tick", AvcProblemKind.Vui);
         }
-        if (bits.Failed) return false;
-        vui.ReadThrough = AvcVuiPart.Timing;
+        if (!Read(ref bits, vui, AvcVuiPart.Timing)) return false;
+        if (vui.TimingInfoPresent && (vui.NumUnitsInTick == 0 || vui.TimeScale == 0))
+            Warn($"timing_info has num_units_in_tick {vui.NumUnitsInTick} and time_scale {vui.TimeScale}; both must be greater than zero",
+                "vui.num_units_in_tick", AvcProblemKind.Vui);
+
+        if (!Begins(ref bits)) return false;
         var nal = bits.Flag("nal_hrd_parameters_present_flag", "nal_hrd_parameters_present_flag");
         if (nal)
         {
@@ -396,6 +440,7 @@ internal sealed class AvcSps
             bits.Leave();
             if (vui.NalHrd is null) return false;
         }
+        if (!Begins(ref bits)) return false;
         var vcl = bits.Flag("vcl_hrd_parameters_present_flag", "vcl_hrd_parameters_present_flag");
         if (vcl)
         {
@@ -405,11 +450,14 @@ internal sealed class AvcSps
             if (vui.VclHrd is null) return false;
         }
         if (nal || vcl) vui.LowDelayHrd = bits.Flag("low_delay_hrd_flag", "low_delay_hrd_flag");
-        if (!bits.Failed) vui.ReadThrough = AvcVuiPart.Hrd;
+        if (!Read(ref bits, vui, AvcVuiPart.Hrd)) return false;
+
+        if (!Begins(ref bits)) return false;
         vui.PicStructPresent = bits.Flag("pic_struct_present_flag", "pic_struct_present_flag");
-        if (!bits.Failed) vui.ReadThrough = AvcVuiPart.PicStruct;
+        if (!Read(ref bits, vui, AvcVuiPart.PicStruct)) return false;
+
+        if (!Begins(ref bits)) return false;
         vui.BitstreamRestriction = bits.Flag("bitstream_restriction_flag", "bitstream_restriction_flag");
-        if (bits.Failed) return false;
         if (vui.BitstreamRestriction)
         {
             vui.MotionVectorsOverPicBoundaries = bits.Flag("motion_vectors_over_pic_boundaries_flag", "motion_vectors_over_pic_boundaries_flag");
@@ -419,11 +467,10 @@ internal sealed class AvcSps
             vui.Log2MaxMvLengthVertical = bits.Ue("log2_max_mv_length_vertical", "log2_max_mv_length_vertical");
             vui.MaxNumReorderFrames = bits.Ue("max_num_reorder_frames", "max_num_reorder_frames");
             vui.MaxDecFrameBuffering = bits.Ue("max_dec_frame_buffering", "max_dec_frame_buffering");
-            if (bits.Failed) return false;
-            if (vui.MaxNumReorderFrames > 16)
-                Warn($"max_num_reorder_frames is {vui.MaxNumReorderFrames}; a decoder can hold at most 16 frames", "vui.max_num_reorder_frames", AvcProblemKind.Vui);
         }
-        vui.ReadThrough = AvcVuiPart.Restriction;
+        if (!Read(ref bits, vui, AvcVuiPart.Restriction)) return false;
+        if (vui.BitstreamRestriction && vui.MaxNumReorderFrames > 16)
+            Warn($"max_num_reorder_frames is {vui.MaxNumReorderFrames}; a decoder can hold at most 16 frames", "vui.max_num_reorder_frames", AvcProblemKind.Vui);
         return true;
     }
 
