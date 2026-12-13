@@ -660,6 +660,34 @@ public sealed class ColorChecksTests
         AssertMetadata(snapshot, CoverageState.Skipped, "unsupported-container-color");
     }
 
+    private const string TooLarge = "Sample entry 1 has a colr box whose payload of 70004 bytes is larger than the 65536 bytes read from a child of a sample entry; "
+        + "its content is not interpreted.";
+
+    /// <summary>A whole colr box that is larger than what is copied from a sample entry: its payload is missing, but it is not cut.</summary>
+    private static Mp4Atom LargeColr() => new("colr", [.. Encoding.ASCII.GetBytes("prof"), .. new byte[70_000]]);
+
+    [Fact]
+    public void Case20_AColrBoxTooLargeToBeRead_IsNotCalledCut()
+    {
+        // Beyond the task (R1 files "no payload" under unreadable): a large ICC profile is a healthy box, and coverage must not say "cut".
+        var snapshot = Open(Movie(Entry(LargeColr())), new BitstreamColorEvidence { Colour = [Colour(1, 0, 0, Vui(1, 1, 1))], ScanComplete = true });
+
+        Assert.Empty(Findings(snapshot));
+        var metadata = Coverage(snapshot, "metadata");
+        Assert.Equal((CoverageState.Skipped, "unsupported-container-color"), (metadata.State, metadata.Reason));
+        Assert.Equal(TooLarge, metadata.Detail);
+    }
+
+    [Fact]
+    public void Case20_AColrBoxTooLargeNextToColourCodes_LeavesTheCodesCompared()
+    {
+        var movie = Movie(Entry(LargeColr(), Colr(9, 16, 9), Mdcv(BoxDisplay)));
+        var snapshot = Open(movie, new BitstreamColorEvidence { Colour = [Colour(1, 0, 0, Vui(1, 16, 9))], ScanComplete = true });
+
+        Assert.Equal("colr.colour_primaries", Assert.Single(Findings(snapshot)).FieldPath);
+        Assert.Equal(TooLarge, Coverage(snapshot, "metadata").Detail);
+    }
+
     [Fact]
     public void Case21_TwoColrBoxesWithColourCodes_AreAmbiguousAndNoneIsCompared()
     {

@@ -50,16 +50,24 @@ internal static class ColorChecks
         public int Index { get; } = entry.DescriptionIndex;
         /// <summary>The entry is cut: children may lie beyond the cut, so a box that was not seen is not known to be absent.</summary>
         public bool Cut { get; } = entry.Incomplete;
-        /// <summary>colr boxes that are cut, have no payload or end before their fields.</summary>
+        /// <summary>colr boxes that are cut or end before their fields.</summary>
         public int ColrUnreadable { get; set; }
         /// <summary>Readable colr boxes with colour codes (nclx, nclc). Exactly one is compared; two or more are ambiguous.</summary>
         public int ColrWithCodes { get; set; }
         public ColrInfo? Colr { get; set; }
         public ChildBoxInfo? ColrBox { get; set; }
-        /// <summary>Readable colr boxes without colour codes (an ICC profile, or a type this tool does not know).</summary>
+        /// <summary>
+        /// Whole colr boxes whose content is not interpreted: one without colour codes (an ICC profile, or a type this tool does not know),
+        /// or one too large to be copied with its sample entry.
+        /// </summary>
         public int Unsupported { get; set; }
-        /// <summary>The colour types of the first of them; no more are kept than coverage names.</summary>
-        public List<string> UnsupportedTypes { get; } = new(MaxNamed);
+        /// <summary>What the first of them are, as coverage words it; no more are kept than coverage names.</summary>
+        public List<string> UnsupportedKinds { get; } = new(MaxNamed);
+
+        public void NoteUnsupported<T>(T about, Func<T, string> kind)
+        {
+            if (Unsupported++ < MaxNamed) UnsupportedKinds.Add(kind(about));
+        }
         public HdrBoxes<MasteringDisplay> Mdcv { get; } = new("mdcv");
         public HdrBoxes<ContentLightLevel?> Clli { get; } = new("clli");
 
@@ -143,7 +151,15 @@ internal static class ColorChecks
             switch (child.Type)
             {
                 case "colr":
-                    var colr = child.Cut || child.Payload is null ? null : ColrBox.Parse(child.Payload, context);
+                    if (!child.Cut && child.Payload is null)
+                    {
+                        // Not in the task's table, which files "no payload" under unreadable. The box is whole and only too large to be
+                        // copied with its entry (a large ICC profile, in a healthy file); "cut or truncated" would be false of it.
+                        state.NoteUnsupported(child.PayloadLength, static length =>
+                            $"whose payload of {Fmt.Dec(length)} bytes is larger than the {Fmt.Dec(SampleEntryParser.MaxChildCopy)} bytes read from a child of a sample entry");
+                        break;
+                    }
+                    var colr = child.Cut ? null : ColrBox.Parse(child.Payload!, context);
                     if (colr is null || colr.Truncated)
                     {
                         state.ColrUnreadable++;
@@ -156,7 +172,7 @@ internal static class ColorChecks
                     }
                     else
                     {
-                        if (state.Unsupported++ < MaxNamed) state.UnsupportedTypes.Add(colr.TypeName);
+                        state.NoteUnsupported(colr.TypeName, static type => $"of type {type} (ICC profile or unknown)");
                     }
                     break;
                 case "mdcv":
@@ -349,10 +365,10 @@ internal static class ColorChecks
             if (entry.ColrAmbiguous)
                 ambiguous.Note((entry.Index, entry.ColrWithCodes),
                     static e => $"Sample entry {Fmt.Dec(e.Index)} has {Fmt.Dec(e.ColrWithCodes)} colr boxes with colour codes; none was compared with the bitstream.");
-            // A sentence is written for the first few boxes only, and those are the ones whose type was kept.
+            // A sentence is written for the first few boxes only, and those are the ones whose kind was kept.
             for (var i = 0; i < entry.Unsupported; i++)
                 unsupported.Note((entry, i),
-                    static e => $"Sample entry {Fmt.Dec(e.entry.Index)} has a colr box of type {e.entry.UnsupportedTypes[e.i]} (ICC profile or unknown); its content is not interpreted.");
+                    static e => $"Sample entry {Fmt.Dec(e.entry.Index)} has a colr box {e.entry.UnsupportedKinds[e.i]}; its content is not interpreted.");
         }
         var cutVui = new Sentences();
         foreach (var run in color.Colour)
